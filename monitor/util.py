@@ -49,3 +49,12 @@ def normalize_name(name: str) -> str:
     for w in ("아파트", "APT", "apt"):
         s = s.replace(w, "")
     return s.lower()
+
+
+def diag(msg: str, level: str = "notice"):
+    """GitHub Actions 실행 화면(요약)에 진단 메시지 표시. 비밀값은 절대 넣지 말 것."""
+    import os
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::{level} title=진단::{msg}", flush=True)
+    else:
+        print(f"[진단] {msg}", flush=True)

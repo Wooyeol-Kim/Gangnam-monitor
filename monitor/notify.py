@@ -9,7 +9,7 @@ import requests
 
 from .db import DB
 from .naver import article_url
-from .util import area_group, fmt_price
+from .util import area_group, diag, fmt_price
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +30,9 @@ def send_telegram(text: str) -> bool:
         }, timeout=20)
         if not r.ok:
             log.error("텔레그램 전송 실패: %s %s", r.status_code, r.text[:200])
+            diag(f"텔레그램 전송 실패 HTTP {r.status_code}: {r.json().get('description', '') if r.headers.get('content-type','').startswith('application/json') else ''}", "warning")
             return False
+        diag("텔레그램 전송 성공")
     return True
 
 

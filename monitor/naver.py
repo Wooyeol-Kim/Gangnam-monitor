@@ -37,15 +37,19 @@ class NaverLand:
         self.min_delay, self.max_delay = min_delay, max_delay
         self.delay = min_delay
         self._ready = False
+        self.last_status = None
 
     def _init(self):
         try:
             r = self.s.get(BASE + "/complexes", timeout=20)
             text = r.text
+            self.last_status = r.status_code
         except Exception as e:
             log.warning("네이버 첫 접속 실패: %s", e)
             text = ""
         m = re.search(r'"token"\s*:\s*"([^"]+)"', text)
+        from .util import diag
+        diag(f"네이버 첫 접속 HTTP {self.last_status}, 토큰 {'찾음' if m else '못 찾음'}")
         if m:
             self.s.headers["authorization"] = f"Bearer {m.group(1)}"
         else:
@@ -67,6 +71,7 @@ class NaverLand:
                 log.warning("요청 오류 %s: %s", path, e)
                 time.sleep(2 ** attempt * 2)
                 continue
+            self.last_status = r.status_code
             if r.status_code == 200:
                 try:
                     data = r.json()
@@ -91,7 +96,7 @@ class NaverLand:
                 return None
             log.warning("HTTP %s %s", r.status_code, path)
             time.sleep(2 ** attempt * 2)
-        raise NaverBlocked(f"반복 실패: {path}")
+        raise NaverBlocked(f"반복 실패: {path} (마지막 HTTP {self.last_status})")
 
     # ---- 지역/단지 ----
     def dongs(self, gu_cortar: str) -> list[dict]:

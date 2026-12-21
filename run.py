@@ -21,6 +21,7 @@ import yaml
 
 from monitor import core, dashboard, notify
 from monitor.db import DB
+from monitor.util import diag
 
 log = logging.getLogger("monitor")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,14 +48,17 @@ def load_cfg():
 
 def ensure_chat_id(db):
     """TELEGRAM_CHAT_ID 를 안 넣었으면 봇에게 온 메시지에서 자동으로 찾아 저장."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    diag(f"텔레그램 토큰 {'있음' if token else '없음(TELEGRAM_BOT_TOKEN 시크릿 확인)'}, "
+         f"chat id 시크릿 {'있음' if os.environ.get('TELEGRAM_CHAT_ID') else '없음'}")
     if os.environ.get("TELEGRAM_CHAT_ID"):
         return
     cid = db.get_kv("telegram_chat_id")
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not cid and token:
         import requests
         try:
             res = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=20).json()
+            diag(f"getUpdates ok={res.get('ok')} 메시지 {len(res.get('result', []))}개 {res.get('description', '')}")
             for u in reversed(res.get("result", [])):
                 chat = (u.get("message") or u.get("my_chat_member") or {}).get("chat")
                 if chat:
@@ -68,6 +72,7 @@ def ensure_chat_id(db):
             from monitor import notify as _n
             _n.send_telegram("✅ 급매 모니터와 연결됐어요. 이제 이 채팅으로 알림이 옵니다.")
         else:
+            diag("chat id 못 찾음: 봇에게 메시지를 보냈는지 확인", "warning")
             log.warning("chat id 를 못 찾음: 텔레그램에서 봇에게 아무 메시지나 보낸 뒤 다시 실행하세요.")
     if cid:
         os.environ["TELEGRAM_CHAT_ID"] = cid
@@ -88,6 +93,7 @@ def cmd_setup(db, cfg):
             for c in nv.complexes_in_dong(d["cortarNo"]):
                 core.upsert_complex(db, c, gu, d["cortarName"])
     tg = core.target_complexes(db, cfg)
+    diag(f"단지 목록 수집 완료: 전체 {db.one('SELECT COUNT(*) n FROM complexes')['n']}개, 대상 {len(tg)}개")
     print(f"대상 단지 {len(tg)}개 (세대수 {cfg['target']['min_households']} 이상)")
     for c in tg:
         print(f"  {c['gu']} {c['dong']:<6} {c['name']} ({c['households']}세대) #{c['complex_no']}")
@@ -126,6 +132,7 @@ def cmd_poll(db, cfg):
     n = notify.flush_instant(db)
     dashboard.build(db, cfg)
     log.info("매물 조회 끝: %s, 알림 %d건", tot, n)
+    diag(f"매물 조회: 단지 성공 {tot['ok']} / 실패 {tot['fail']}, 신규 {tot['new']} 인하 {tot['drop']} 내려감 {tot['gone']}")
 
 
 def _recent_months(k=3):
@@ -216,7 +223,8 @@ def cmd_cycle(db, cfg):
             stamp("last_setup")
         except NaverBlocked as e:
             log.error("단지 목록 수집 실패: %s", e)
-            if db.get_kv("setup_block_alerted") is None:
+            diag(f"네이버 단지 목록 수집 실패: {e}", "warning")
+            if db.get_kv("setup_block_alerted") is None and os.environ.get("TELEGRAM_CHAT_ID"):
                 notify.send_telegram("⚠️ 네이버가 이 서버의 접속을 막아 단지 목록을 못 가져왔어요. "
                                      "README의 '한국 서버로 옮기기'를 참고하세요. 실거래 알림은 단지 목록이 생긴 뒤부터 옵니다.")
                 db.set_kv("setup_block_alerted", "1")
