@@ -45,6 +45,34 @@ def load_cfg():
     return cfg
 
 
+def ensure_chat_id(db):
+    """TELEGRAM_CHAT_ID 를 안 넣었으면 봇에게 온 메시지에서 자동으로 찾아 저장."""
+    if os.environ.get("TELEGRAM_CHAT_ID"):
+        return
+    cid = db.get_kv("telegram_chat_id")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not cid and token:
+        import requests
+        try:
+            res = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=20).json()
+            for u in reversed(res.get("result", [])):
+                chat = (u.get("message") or u.get("my_chat_member") or {}).get("chat")
+                if chat:
+                    cid = str(chat["id"])
+                    break
+        except Exception as e:
+            log.warning("텔레그램 chat id 자동 확인 실패: %s", e)
+        if cid:
+            db.set_kv("telegram_chat_id", cid)
+            os.environ["TELEGRAM_CHAT_ID"] = cid
+            from monitor import notify as _n
+            _n.send_telegram("✅ 급매 모니터와 연결됐어요. 이제 이 채팅으로 알림이 옵니다.")
+        else:
+            log.warning("chat id 를 못 찾음: 텔레그램에서 봇에게 아무 메시지나 보낸 뒤 다시 실행하세요.")
+    if cid:
+        os.environ["TELEGRAM_CHAT_ID"] = cid
+
+
 def naver_client(cfg):
     from monitor.naver import NaverLand
     n = cfg["naver"]
@@ -231,6 +259,7 @@ def main():
     if a.cmd == "serve":
         return cmd_serve(cfg)
     db = DB(cfg["db_path"])
+    ensure_chat_id(db)
     {"setup": cmd_setup, "poll": cmd_poll, "trades": cmd_trades,
      "report": cmd_report, "watch": cmd_watch, "cycle": cmd_cycle}[a.cmd](db, cfg)
 

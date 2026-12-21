@@ -24,14 +24,14 @@ PC를 켜둘 필요 없이 GitHub 서버가 1시간마다 대신 조회하고, �
 
 1. **텔레그램 봇** 만들기
    - 텔레그램에서 `@BotFather` → `/newbot` → 이름 입력 → 받은 **토큰** 복사
-   - 만든 봇에게 아무 메시지나 보낸 뒤 `https://api.telegram.org/bot<토큰>/getUpdates` 를 열어 `"chat":{"id":숫자` 의 **숫자** 복사
+   - 만든 봇에게 아무 메시지나 보내 두기 (chat id 는 프로그램이 자동으로 찾음. 직접 넣으려면 @userinfobot 이 알려주는 Id)
 2. **국토부 실거래 API 키**: https://www.data.go.kr/data/15126468/openapi.do → 활용신청 → 마이페이지의 "일반 인증키(Decoding)"
 3. **GitHub 저장소**에 이 폴더 전체 업로드 (Claude가 대신 해드릴 수 있음)
 4. 저장소 **Settings → Secrets and variables → Actions → New repository secret** 에 아래 4개 등록
    | 이름 | 값 |
    |---|---|
    | `TELEGRAM_BOT_TOKEN` | 1번 토큰 |
-   | `TELEGRAM_CHAT_ID` | 1번 숫자 |
+   | `TELEGRAM_CHAT_ID` | (선택) 비워두면 자동으로 찾음 |
    | `MOLIT_SERVICE_KEY` | 2번 키 |
    | `DASHBOARD_PASSWORD` | 대시보드 비밀번호 (직접 정하기) |
 5. **Settings → Pages → Source** 를 `GitHub Actions` 로
