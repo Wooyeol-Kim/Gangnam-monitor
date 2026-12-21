@@ -19,37 +19,40 @@
 - 설명에 "급매/급처/가격조정" 등 키워드
 - 기존 매물 가격 인하는 별도 알림
 
-## 휴대폰만으로 쓰기 (GitHub 무료 자동실행 + 웹 대시보드) ← 권장
-PC를 켜둘 필요 없이 GitHub 서버가 1시간마다 대신 조회하고, 결과는 비밀번호로 잠긴 웹페이지와 텔레그램으로 봅니다.
+## 오라클 서울 무료 서버로 운영하기 (권장, 휴대폰으로 설치 가능)
+네이버가 GitHub 같은 해외 서버는 막아서, 한국에 있는 오라클 무료 서버가 10분마다 일을 하고
+결과는 텔레그램과 웹페이지(`https://wooyeol-kim.github.io/Gangnam-monitor/`)로 봅니다.
 
-1. **텔레그램 봇** 만들기
-   - 텔레그램에서 `@BotFather` → `/newbot` → 이름 입력 → 받은 **토큰** 복사
-   - 만든 봇에게 아무 메시지나 보내 두기 (chat id 는 프로그램이 자동으로 찾음. 직접 넣으려면 @userinfobot 이 알려주는 Id)
-2. **국토부 실거래 API 키**: https://www.data.go.kr/data/15126468/openapi.do → 활용신청 → 마이페이지의 "일반 인증키(Decoding)"
-3. **GitHub 저장소**에 이 폴더 전체 업로드 (Claude가 대신 해드릴 수 있음)
-4. 저장소 **Settings → Secrets and variables → Actions → New repository secret** 에 아래 4개 등록
-   | 이름 | 값 |
-   |---|---|
-   | `TELEGRAM_BOT_TOKEN` | 1번 토큰 |
-   | `TELEGRAM_CHAT_ID` | (선택) 비워두면 자동으로 찾음 |
-   | `MOLIT_SERVICE_KEY` | 2번 키 |
-   | `DASHBOARD_PASSWORD` | 대시보드 비밀번호 (직접 정하기) |
-5. **Settings → Pages → Source** 를 `GitHub Actions` 로
-6. **Actions 탭 → 급매 모니터 → Run workflow** 로 첫 실행 (단지 목록 수집 때문에 첫 회는 20~40분)
-7. 끝나면 `https://<GitHub아이디>.github.io/<저장소이름>/` 을 휴대폰에서 열고 비밀번호 입력
-   → 공유 버튼 → **홈 화면에 추가** 하면 앱처럼 쓸 수 있어요. 비밀번호는 그 폰에 기억됩니다.
+### 준비물 3가지
+1. **텔레그램 봇 토큰**: `@BotFather` → `/newbot` 으로 만든 토큰. 설치 직전에 봇에게 아무 메시지나 한 번 보내 두기
+2. **대시보드 비밀번호**: 직접 정하기
+3. **GitHub 토큰** (서버가 웹페이지를 올릴 때 사용)
+   - https://github.com/settings/personal-access-tokens/new
+   - Token name 아무거나, Expiration 은 가장 길게
+   - Repository access → Only select repositories → `Gangnam-monitor`
+   - Permissions → Repository permissions → **Contents: Read and write**
+   - Generate token → `github_pat_...` 복사
 
-참고
-- 웹페이지는 공개 주소지만 내용은 비밀번호로 암호화돼 있어 비밀번호 없이는 못 봅니다. 매물 DB는 저장소에 올라가지 않습니다.
-- 매시 실행은 GitHub 사정으로 몇 분~수십 분 늦어질 수 있습니다.
-- **네이버가 GitHub(해외) 서버를 막을 수 있습니다.** 그러면 텔레그램으로 "네이버 매물 조회가 막히고 있어요" 알림이 옵니다.
-  이때는 아래 '한국 서버로 옮기기'를 하세요.
+### 서버 만들기
+1. https://signup.cloud.oracle.com 가입. Home Region 을 **South Korea Central (Seoul)** 또는 **South Korea North (Chuncheon)** 로 (나중에 못 바꿈)
+2. 메뉴 → Compute → Instances → **Create instance**
+   - Image: **Canonical Ubuntu** (22.04 또는 24.04)
+   - Shape: **VM.Standard.E2.1.Micro** (Always Free) — 또는 Ampere A1 (자리가 없으면 Micro 로)
+   - SSH keys: "Save private key" 로 받아만 두기 (안 써도 됨)
+   - 아래 **Show advanced options → Management → Initialization script → Paste cloud-init script** 에
+     `deploy/oracle-cloud-init.sh` 내용을 붙여넣고 맨 위 3칸(토큰/비밀번호/깃허브토큰)을 채우기
+3. Create. 5~10분 뒤 텔레그램으로 "🖥️ 오라클 서버 설치 완료" 가 오고, 20~40분 뒤 "✅ 단지 목록 수집 완료" 가 옵니다.
+4. GitHub 저장소 **Settings → Pages → Source: Deploy from a branch → `gh-pages` / `(root)`** → Save
+   (gh-pages 는 서버가 첫 실행을 마치면 생김)
 
-## 한국 서버로 옮기기 (네이버가 GitHub를 막을 때)
-오라클 클라우드 무료 서버(서울/춘천 리전, Always Free)에서 같은 코드를 돌립니다.
-1. oracle.com/cloud/free 가입 (카드 인증만, 무료 범위에선 과금 없음), 홈 리전을 Seoul 또는 Chuncheon 으로
-2. Ubuntu VM 생성 후 SSH 접속, 이 폴더를 올리고 `pip install -r requirements.txt`, `.env` 작성(아래 PC 방식과 동일)
-3. `nohup python3 run.py watch &` 로 상시 실행, 대시보드는 `python3 run.py serve` (방화벽에서 8000 포트 열기)
+### 텔레그램 명령어 (봇에게 보내기)
+- `/status` 서버 상태 · `/report` 매물동향 요약 · `/now` 바로 조회
+- `/key 국토부키` 국토부 실거래 키 등록 (나중에 키가 나오면)
+
+코드는 서버가 10분마다 이 저장소에서 자동으로 업데이트 받습니다.
+
+## GitHub Actions (테스트용)
+네이버가 GitHub 서버를 막아서 운영용으로는 쓰지 않습니다. Actions 탭에서 수동 실행만 가능합니다.
 
 ## PC에서 쓰기 (선택)
 1. 파이썬 3.10 이상 설치, 이 폴더에서 `pip install -r requirements.txt`
@@ -64,6 +67,7 @@ PC를 켜둘 필요 없이 GitHub 서버가 1시간마다 대신 조회하고, �
 첫 조회는 기준선만 저장하고 알림을 보내지 않습니다. 두 번째 조회부터 변화가 알림으로 옵니다.
 
 ## 자주 생기는 문제
+- **텔레그램 알림이 안 옴**: 봇에게 메시지를 보낸 뒤 `/status` 를 보내 보세요. 그래도 답이 없으면 서버 설치 때 넣은 토큰을 확인하세요.
 - **429 / JSON 아님 경고가 계속**: 네이버가 요청을 잠시 막은 것. `config.yaml` 의 `listing_interval_min` 을 늘리고 `min_delay` 를 2~3초로.
   그래도 안 되면 PC 브라우저로 new.land.naver.com 접속 → 개발자도구 → 네트워크에서 쿠키를 복사해 `.env` 의 `NAVER_LAND_COOKIE` 에.
 - **실거래가 특정 단지에 안 붙음**: 국토부 단지명과 네이버 단지명이 다른 경우. `config.yaml` 의 `trade_name_overrides` 에 `"국토부단지명": "네이버단지번호"` 추가.

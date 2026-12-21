@@ -149,7 +149,7 @@ def _recent_months(k=3):
 
 def cmd_trades(db, cfg, months=3):
     from monitor import molit
-    key = os.environ.get("MOLIT_SERVICE_KEY")
+    key = os.environ.get("MOLIT_SERVICE_KEY") or db.get_kv("molit_key")
     if not key:
         log.warning("MOLIT_SERVICE_KEY 가 없어 실거래 조회를 건너뜁니다.")
         return
@@ -213,34 +213,121 @@ def _due(db, key, minutes):
 
 
 def cmd_cycle(db, cfg):
-    """클라우드 예약실행용 1회 실행: 필요한 작업만 골라서 하고 끝남 (GitHub Actions 등)."""
+    """예약실행용 1회 실행: 지금 할 차례인 작업만 하고 끝남 (서버 cron, GitHub Actions 등)."""
     from monitor.naver import NaverBlocked
     sch = cfg["schedule"]
     stamp = lambda k: db.set_kv(k, datetime.now().isoformat(timespec="seconds"))
+    worked = handle_commands(db, cfg)
     if not core.target_complexes(db, cfg) or _due(db, "last_setup", 60 * 24 * 30):
         try:
             cmd_setup(db, cfg)
             stamp("last_setup")
+            worked = True
+            if db.get_kv("setup_ok_alerted") is None:
+                notify.send_telegram(f"✅ 단지 목록 수집 완료: 대상 단지 {len(core.target_complexes(db, cfg))}개. "
+                                     "곧 첫 매물 조회를 시작해요. (첫 조회는 기준값만 저장, 다음 조회부터 변동 알림)")
+                db.set_kv("setup_ok_alerted", "1")
         except NaverBlocked as e:
             log.error("단지 목록 수집 실패: %s", e)
             diag(f"네이버 단지 목록 수집 실패: {e}", "warning")
             if db.get_kv("setup_block_alerted") is None and os.environ.get("TELEGRAM_CHAT_ID"):
-                notify.send_telegram("⚠️ 네이버가 이 서버의 접속을 막아 단지 목록을 못 가져왔어요. "
-                                     "README의 '한국 서버로 옮기기'를 참고하세요. 실거래 알림은 단지 목록이 생긴 뒤부터 옵니다.")
+                notify.send_telegram("⚠️ 네이버가 이 서버의 접속을 막아 단지 목록을 못 가져왔어요.")
                 db.set_kv("setup_block_alerted", "1")
     if core.target_complexes(db, cfg) and not in_quiet(cfg) and _due(db, "last_poll_try", sch["listing_interval_min"]):
         stamp("last_poll_try")
         cmd_poll(db, cfg)
+        worked = True
     if core.target_complexes(db, cfg) and _due(db, "last_trades_try", sch["trades_interval_min"]):
         stamp("last_trades_try")
         cmd_trades(db, cfg)
+        worked = True
     today = date.today().isoformat()
     if datetime.now().hour >= sch["daily_report_hour"] and db.get_kv("last_report_date") != today:
         notify.send_telegram(notify.daily_report(db, cfg))
         db.set_kv("last_report_date", today)
+        worked = True
     out = os.environ.get("SITE_DIR")
     path = dashboard.build(db, cfg, os.path.join(out, "index.html") if out else None)
     log.info("대시보드: %s", path)
+    if worked or db.get_kv("last_publish") is None:
+        if publish_site(path):
+            stamp("last_publish")
+
+
+def publish_site(path) -> bool:
+    """서버에서 만든 (암호화된) 대시보드를 GitHub 저장소의 gh-pages 브랜치로 올려 웹페이지로 보이게 함."""
+    import shutil
+    import subprocess
+    import tempfile
+    token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("PUBLISH_REPO")
+    if not token or not repo:
+        return False
+    if not os.environ.get("DASHBOARD_PASSWORD"):
+        log.warning("DASHBOARD_PASSWORD 가 없어 공개 웹페이지에 올리지 않습니다.")
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copy(path, os.path.join(d, "index.html"))
+        open(os.path.join(d, ".nojekyll"), "w").close()
+        url = os.environ.get("PUBLISH_URL") or f"https://x-access-token:{token}@github.com/{repo}.git"
+        git = lambda *a: subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, timeout=120)
+        git("init", "-q", "-b", "gh-pages")
+        git("add", "-A")
+        git("-c", "user.name=monitor-bot", "-c", "user.email=monitor-bot@users.noreply.github.com",
+            "commit", "-qm", "대시보드 갱신")
+        r = git("push", "-q", "-f", url, "gh-pages")
+        if r.returncode != 0:
+            log.error("웹페이지 올리기 실패: %s", r.stderr.replace(token, "***")[:300])
+            return False
+    return True
+
+
+def handle_commands(db, cfg) -> bool:
+    """텔레그램 봇에게 보낸 명령 처리: /status, /key 국토부키, /report, /now"""
+    import requests
+    token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        return False
+    try:
+        off = int(db.get_kv("tg_offset", 0) or 0)
+        res = requests.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                           params={"offset": off + 1 if off else None, "timeout": 0}, timeout=20).json()
+    except Exception as e:
+        log.warning("텔레그램 명령 확인 실패: %s", e)
+        return False
+    worked = False
+    for u in res.get("result", []):
+        db.set_kv("tg_offset", u["update_id"])
+        m = u.get("message") or {}
+        if str((m.get("chat") or {}).get("id")) != str(chat):
+            continue
+        text = (m.get("text") or "").strip()
+        cmd, _, arg = text.partition(" ")
+        cmd = cmd.lower().split("@")[0]
+        if cmd in ("/key", "/molit"):
+            if arg.strip():
+                db.set_kv("molit_key", arg.strip())
+                db.x("DELETE FROM kv WHERE k='last_trades_try'")
+                notify.send_telegram("🔑 국토부 키를 저장했어요. 다음 실행(10분 이내) 때 실거래 조회를 시작해요.")
+            else:
+                notify.send_telegram("사용법: /key 국토부일반인증키(Decoding)")
+        elif cmd == "/status":
+            tg = core.target_complexes(db, cfg)
+            act = db.one("SELECT COUNT(*) n FROM listings WHERE status='active' AND in_scope=1")["n"]
+            notify.send_telegram(
+                f"📡 상태\n대상 단지 {len(tg)}개 · 조건 맞는 매물 {act}건\n"
+                f"마지막 매물 조회 {db.get_kv('last_poll_ok') or '-'}\n"
+                f"마지막 실거래 조회 {db.get_kv('last_trades_ok') or '-'}\n"
+                f"국토부 키 {'있음' if (os.environ.get('MOLIT_SERVICE_KEY') or db.get_kv('molit_key')) else '없음 (/key 로 등록)'}\n"
+                f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회")
+        elif cmd == "/report":
+            notify.send_telegram(notify.daily_report(db, cfg))
+        elif cmd == "/now":
+            db.x("DELETE FROM kv WHERE k IN ('last_poll_try','last_trades_try')")
+            notify.send_telegram("🔄 다음 실행 때 바로 조회할게요.")
+            worked = True
+        elif text.startswith("/"):
+            notify.send_telegram("명령어: /status 상태 · /report 요약 · /now 바로 조회 · /key 국토부키")
+    return worked
 
 
 def cmd_serve(cfg):

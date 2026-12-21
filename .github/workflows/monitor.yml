@@ -1,17 +1,12 @@
 name: 급매 모니터
 
+# 네이버가 GitHub(해외) 서버를 막아서 실제 운영은 오라클 서울 서버에서 합니다 (deploy/oracle-cloud-init.sh).
+# 이 워크플로는 테스트용으로 Actions 탭에서 수동 실행만 가능합니다.
 on:
-  schedule:
-    - cron: "7 * * * *"      # 매시 7분 (GitHub 사정으로 몇 분~수십 분 늦을 수 있음)
-  workflow_dispatch: {}        # Actions 탭에서 수동 실행 버튼
-  push:                        # 코드가 바뀌면 바로 한 번 실행
-    branches: [main]
-    paths-ignore: ["README.md", ".keepalive"]
+  workflow_dispatch: {}
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: monitor
@@ -21,9 +16,6 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     env:
       TZ: Asia/Seoul
       SITE_DIR: site
@@ -61,18 +53,3 @@ jobs:
           path: data/monitor.db
           key: db-${{ github.run_id }}
 
-      # 60일간 저장소 변화가 없으면 GitHub가 예약실행을 끄므로 한 달에 한 번 흔적 남기기
-      - name: 예약실행 유지
-        run: |
-          if [ "$(date +%d)" = "01" ] && [ "$(date +%H)" = "09" ]; then
-            date > .keepalive
-            git config user.name "monitor-bot"; git config user.email "monitor-bot@users.noreply.github.com"
-            git add .keepalive && git commit -m "keepalive" && git push || true
-          fi
-
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4
