@@ -1,0 +1,41 @@
+# 강남3구 급매물 모니터 설정
+# 가격 단위는 모두 "만원" (20억 = 200000)
+
+target:
+  gu:                      # 네이버 cortarNo(10자리) / 국토부 LAWD_CD(5자리)
+    강남구: {cortar: "1168000000", lawd: "11680"}
+    서초구: {cortar: "1165000000", lawd: "11650"}
+    송파구: {cortar: "1171000000", lawd: "11710"}
+  min_households: 500      # 500세대 이상
+  max_price: 200000        # 20억 이하
+  max_area_excl: 85.0      # 전용 85㎡ 이하 (84타입 이하)
+
+# 급매 판정 기준 (하나라도 맞으면 급매로 봄)
+urgent:
+  below_listing_median_pct: 7     # 같은 단지·같은 평형 현재 호가 중위값보다 7% 이상 싼 매물
+  below_recent_trade_pct: 3       # 최근 실거래 중위값보다 3% 이상 싼 매물
+  recent_trade_months: 6          # 실거래 비교 기간
+  min_trades_for_compare: 2       # 실거래가 이만큼 있어야 비교
+  min_listings_for_compare: 3     # 같은 평형 매물이 이만큼 있어야 호가 비교
+  keywords: ["급매", "급급매", "급처", "가격조정", "최저가"]
+  price_drop_alert: true          # 기존 매물 가격 인하 시 알림
+
+schedule:
+  listing_interval_min: 60        # 매물 조회 주기(분). 네이버 차단을 피하려면 30분 이상 권장
+  trades_interval_min: 360        # 국토부 실거래 조회 주기(분)
+  quiet_hours: [1, 7]             # 이 시간대(시)엔 조회 쉬기
+  daily_report_hour: 8            # 매일 아침 매물동향 요약 발송 시각
+
+naver:
+  min_delay: 1.2                  # 요청 간 최소 대기(초)
+  max_delay: 4.0
+  max_pages_per_complex: 30
+
+# 국토부 단지명과 네이버 단지명이 다를 때 직접 연결 (국토부 aptNm: 네이버 complexNo)
+trade_name_overrides: {}
+#  "헬리오시티": "111515"
+
+# 비밀값은 환경변수로 넣는 것을 권장 (.env 파일도 가능)
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, MOLIT_SERVICE_KEY
+db_path: data/monitor.db
+dashboard_path: data/dashboard.html

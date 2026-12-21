@@ -1,0 +1,75 @@
+name: 급매 모니터
+
+on:
+  schedule:
+    - cron: "7 * * * *"      # 매시 7분 (GitHub 사정으로 몇 분~수십 분 늦을 수 있음)
+  workflow_dispatch: {}        # Actions 탭에서 수동 실행 버튼
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      TZ: Asia/Seoul
+      SITE_DIR: site
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      MOLIT_SERVICE_KEY: ${{ secrets.MOLIT_SERVICE_KEY }}
+      DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+      NAVER_LAND_COOKIE: ${{ secrets.NAVER_LAND_COOKIE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      # 매물 DB는 저장소에 올리지 않고 비공개 캐시에 보관 (공개 저장소여도 데이터 노출 없음)
+      - name: DB 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: data/monitor.db
+          key: db-${{ github.run_id }}
+          restore-keys: db-
+
+      - name: 실행
+        run: |
+          mkdir -p site
+          if [ -z "$DASHBOARD_PASSWORD" ]; then echo "::error::DASHBOARD_PASSWORD 시크릿을 넣어주세요 (대시보드 잠금용)"; exit 1; fi
+          python run.py cycle
+
+      - name: DB 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/monitor.db
+          key: db-${{ github.run_id }}
+
+      # 60일간 저장소 변화가 없으면 GitHub가 예약실행을 끄므로 한 달에 한 번 흔적 남기기
+      - name: 예약실행 유지
+        run: |
+          if [ "$(date +%d)" = "01" ] && [ "$(date +%H)" = "09" ]; then
+            date > .keepalive
+            git config user.name "monitor-bot"; git config user.email "monitor-bot@users.noreply.github.com"
+            git add .keepalive && git commit -m "keepalive" && git push || true
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

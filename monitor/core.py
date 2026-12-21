@@ -1,0 +1,230 @@
+"""수집 결과를 DB에 반영하고 변화(신규/급매/가격인하/내려감/실거래/해제)를 이벤트로 남긴다."""
+import difflib
+import logging
+from datetime import date, datetime, timedelta
+
+from .db import DB, now
+from .util import area_group, median, normalize_name, parse_price
+
+log = logging.getLogger(__name__)
+
+
+# ---------------- 단지 ----------------
+def upsert_complex(db: DB, c: dict, gu: str, dong: str):
+    db.x(
+        """INSERT INTO complexes (complex_no,name,gu,dong,cortar_no,households,approve_ymd,updated_at)
+           VALUES (?,?,?,?,?,?,?,?)
+           ON CONFLICT(complex_no) DO UPDATE SET name=excluded.name, gu=excluded.gu, dong=excluded.dong,
+             households=excluded.households, approve_ymd=excluded.approve_ymd, updated_at=excluded.updated_at""",
+        (str(c["complexNo"]), c.get("complexName"), gu, dong, c.get("cortarNo"),
+         int(c.get("totalHouseholdCount") or 0), c.get("useApproveYmd"), now()),
+    )
+
+
+def target_complexes(db: DB, cfg) -> list:
+    return db.q("SELECT * FROM complexes WHERE households >= ? ORDER BY gu, name",
+                (cfg["target"]["min_households"],))
+
+
+# ---------------- 매물 ----------------
+def _in_scope(price, area, cfg) -> bool:
+    t = cfg["target"]
+    return price is not None and area is not None and price <= t["max_price"] and area <= t["max_area_excl"]
+
+
+def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
+    """한 단지의 이번 조회 결과를 반영. 반드시 '조회 성공'한 경우에만 호출(아니면 전부 내려간 것으로 오인)."""
+    ts = now()
+    baseline = db.one("SELECT 1 FROM listings WHERE complex_no=? LIMIT 1", (complex_no,)) is None
+    seen = set()
+    stats = {"new": 0, "drop": 0, "gone": 0}
+    for a in articles:
+        no = str(a.get("articleNo"))
+        seen.add(no)
+        price = parse_price(a.get("dealOrWarrantPrc"))
+        area = float(a.get("area2") or 0) or None
+        scope = 1 if _in_scope(price, area, cfg) else 0
+        desc = a.get("articleFeatureDesc") or ""
+        tags = ",".join(a.get("tagList") or [])
+        row = db.one("SELECT * FROM listings WHERE article_no=?", (no,))
+        if row is None:
+            db.x(
+                """INSERT INTO listings (article_no,complex_no,area_excl,area_supply,floor,direction,building,price,
+                   first_price,description,tags,confirm_ymd,realtor,same_addr_cnt,status,in_scope,first_seen,last_seen)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?)""",
+                (no, complex_no, area, float(a.get("area1") or 0) or None, a.get("floorInfo"), a.get("direction"),
+                 a.get("buildingName"), price, price, desc, tags, a.get("articleConfirmYmd"), a.get("realtorName"),
+                 int(a.get("sameAddrCnt") or 1), scope, ts, ts),
+            )
+            db.x("INSERT INTO price_history VALUES (?,?,?)", (no, price, ts))
+            if not baseline and scope:
+                stats["new"] += 1
+                db.add_event("new", complex_no, no, {"price": price, "area": area, "floor": a.get("floorInfo")})
+            continue
+        # 기존 매물
+        if row["status"] == "gone" and scope:
+            db.add_event("relisted", complex_no, no, {"price": price, "area": area, "floor": a.get("floorInfo")})
+        if price is not None and row["price"] is not None and price != row["price"]:
+            db.x("INSERT INTO price_history VALUES (?,?,?)", (no, price, ts))
+            if price < row["price"] and scope and cfg["urgent"].get("price_drop_alert", True):
+                stats["drop"] += 1
+                db.add_event("price_drop", complex_no, no,
+                             {"old": row["price"], "new": price, "first": row["first_price"], "area": area,
+                              "floor": a.get("floorInfo")})
+        db.x(
+            """UPDATE listings SET price=?, area_excl=?, floor=?, description=?, tags=?, confirm_ymd=?,
+               same_addr_cnt=?, status='active', gone_at=NULL, in_scope=?, last_seen=? WHERE article_no=?""",
+            (price, area, a.get("floorInfo"), desc, tags, a.get("articleConfirmYmd"),
+             int(a.get("sameAddrCnt") or 1), scope, ts, no),
+        )
+    # 이번 조회에 없는 매물 = 내려감(거래완료 추정 또는 철회)
+    for r in db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,)):
+        if r["article_no"] not in seen:
+            db.x("UPDATE listings SET status='gone', gone_at=? WHERE article_no=?", (ts, r["article_no"]))
+            if r["in_scope"]:
+                stats["gone"] += 1
+                db.add_event("gone", complex_no, r["article_no"],
+                             {"price": r["price"], "area": r["area_excl"], "floor": r["floor"],
+                              "days": _days_between(r["first_seen"], ts)})
+    evaluate_urgent(db, complex_no, cfg, emit=not baseline)
+    return stats
+
+
+def _days_between(a, b):
+    try:
+        return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).days
+    except Exception:
+        return None
+
+
+def recent_trade_median(db: DB, complex_no: str, grp: int, cfg):
+    months = cfg["urgent"]["recent_trade_months"]
+    since = (date.today() - timedelta(days=30 * months)).isoformat()
+    rows = db.q(
+        "SELECT price, area_excl FROM trades WHERE complex_no=? AND cancelled=0 AND deal_date>=?",
+        (complex_no, since),
+    )
+    prices = [r["price"] for r in rows if area_group(r["area_excl"]) == grp]
+    if len(prices) < cfg["urgent"]["min_trades_for_compare"]:
+        return None, len(prices)
+    return median(prices), len(prices)
+
+
+def evaluate_urgent(db: DB, complex_no: str, cfg, emit=True):
+    u = cfg["urgent"]
+    active = db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,))
+    by_grp: dict[int, list] = {}
+    for r in active:
+        by_grp.setdefault(area_group(r["area_excl"]), []).append(r)
+    for grp, rows in by_grp.items():
+        med_list = median([r["price"] for r in rows]) if len(rows) >= u["min_listings_for_compare"] else None
+        med_trade, n_trade = recent_trade_median(db, complex_no, grp, cfg)
+        for r in rows:
+            reasons = []
+            p = r["price"]
+            if p and med_list and p <= med_list * (1 - u["below_listing_median_pct"] / 100):
+                reasons.append(f"호가중위 대비 -{(1 - p / med_list) * 100:.1f}%")
+            if p and med_trade and p <= med_trade * (1 - u["below_recent_trade_pct"] / 100):
+                reasons.append(f"최근실거래 대비 -{(1 - p / med_trade) * 100:.1f}%")
+            text = f"{r['description'] or ''} {r['tags'] or ''}"
+            kw = [k for k in u["keywords"] if k in text]
+            if kw:
+                reasons.append("키워드:" + "/".join(kw))
+            reason = " · ".join(reasons) or None
+            if reason != r["urgent_reason"]:
+                db.x("UPDATE listings SET urgent_reason=? WHERE article_no=?", (reason, r["article_no"]))
+                if reason and not r["urgent_reason"] and emit and r["in_scope"]:
+                    db.add_event("urgent", complex_no, r["article_no"], {
+                        "price": p, "area": r["area_excl"], "floor": r["floor"], "reason": reason,
+                        "listing_median": med_list, "trade_median": med_trade, "trade_n": n_trade,
+                    })
+
+
+# ---------------- 실거래 ----------------
+class ComplexMatcher:
+    """국토부 단지명(aptNm)+법정동 -> 네이버 complexNo"""
+
+    def __init__(self, db: DB, overrides: dict | None = None):
+        self.overrides = {normalize_name(k): str(v) for k, v in (overrides or {}).items()}
+        self.by_dong: dict[str, list] = {}
+        for c in db.q("SELECT complex_no, name, dong FROM complexes"):
+            self.by_dong.setdefault(c["dong"] or "", []).append((normalize_name(c["name"]), c["complex_no"]))
+
+    def match(self, apt_name: str, dong: str) -> str | None:
+        n = normalize_name(apt_name)
+        if n in self.overrides:
+            return self.overrides[n]
+        cands = self.by_dong.get(dong or "", [])
+        for name, no in cands:
+            if name == n:
+                return no
+        for name, no in cands:  # 한쪽이 다른 쪽을 포함 (예: '래미안대치팰리스1단지' vs '래미안대치팰리스')
+            if n and name and (n in name or name in n):
+                return no
+        names = [c[0] for c in cands]
+        best = difflib.get_close_matches(n, names, n=1, cutoff=0.6)
+        if best:
+            return dict(cands)[best[0]]
+        return None
+
+
+def ingest_trades(db: DB, rows: list[dict], gu: str, cfg, matcher: ComplexMatcher, baseline=False) -> dict:
+    ts = now()
+    targets = {r["complex_no"] for r in target_complexes(db, cfg)}
+    stats = {"new": 0, "cancel": 0, "unmatched": 0}
+    for t in rows:
+        cno = matcher.match(t["apt_name"], t["dong"])
+        if cno is None:
+            stats["unmatched"] += 1
+            continue
+        if cno not in targets or t["area_excl"] > cfg["target"]["max_area_excl"]:
+            continue
+        key = f"{t['apt_seq'] or t['apt_name']}|{t['deal_date']}|{t['area_excl']}|{t['floor']}|{t['price']}"
+        old = db.one("SELECT * FROM trades WHERE trade_key=?", (key,))
+        if old is None:
+            db.x(
+                """INSERT INTO trades (trade_key,complex_no,apt_name,apt_seq,gu,dong,area_excl,floor,price,deal_date,
+                   cancelled,cancel_date,dealing_type,first_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, cno, t["apt_name"], t["apt_seq"], gu, t["dong"], t["area_excl"], t["floor"], t["price"],
+                 t["deal_date"], t["cancelled"], t["cancel_date"], t["dealing_type"], ts),
+            )
+            if not baseline and not t["cancelled"]:
+                stats["new"] += 1
+                prev = _prev_trade(db, cno, t, key)
+                db.add_event("trade", cno, key, {
+                    "price": t["price"], "area": t["area_excl"], "floor": t["floor"], "deal_date": t["deal_date"],
+                    "prev_price": prev["price"] if prev else None, "prev_date": prev["deal_date"] if prev else None,
+                    "dealing_type": t["dealing_type"],
+                })
+        elif t["cancelled"] and not old["cancelled"]:
+            db.x("UPDATE trades SET cancelled=1, cancel_date=? WHERE trade_key=?", (t["cancel_date"], key))
+            if not baseline:
+                stats["cancel"] += 1
+                db.add_event("cancel", cno, key, {"price": t["price"], "area": t["area_excl"],
+                                                  "floor": t["floor"], "deal_date": t["deal_date"]})
+    for c in targets:
+        evaluate_urgent(db, c, cfg, emit=not baseline)
+    return stats
+
+
+def _prev_trade(db: DB, cno, t, key):
+    for r in db.q("SELECT * FROM trades WHERE complex_no=? AND cancelled=0 AND trade_key<>? AND deal_date<=? "
+                  "ORDER BY deal_date DESC", (cno, key, t["deal_date"])):
+        if area_group(r["area_excl"]) == area_group(t["area_excl"]):
+            return r
+    return None
+
+
+# ---------------- 매물동향 스냅샷 ----------------
+def take_snapshot(db: DB, cfg):
+    today = date.today().isoformat()
+    for c in target_complexes(db, cfg):
+        rows = db.q("SELECT price, area_excl FROM listings WHERE complex_no=? AND status='active'",
+                    (c["complex_no"],))
+        groups: dict[int, list] = {}
+        for r in rows:
+            if r["area_excl"] and r["area_excl"] <= cfg["target"]["max_area_excl"]:
+                groups.setdefault(area_group(r["area_excl"]), []).append(r["price"])
+        for g, prices in groups.items():
+            db.x("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)",
+                 (today, c["complex_no"], g, len(prices), min(prices), int(median(prices))))

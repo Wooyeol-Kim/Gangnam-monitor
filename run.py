@@ -1,0 +1,239 @@
+"""강남3구 급매물 모니터 실행기
+
+  python run.py setup      # 강남3구 단지 목록 수집 (처음 1번, 이후 한 달에 한 번 정도)
+  python run.py poll       # 매물 1회 조회 -> 변동 알림
+  python run.py trades     # 국토부 실거래 1회 조회 -> 계약/해제 알림
+  python run.py report     # 매물동향 요약 + 대시보드 파일을 텔레그램으로
+  python run.py cycle      # 클라우드 예약실행용: 지금 할 차례인 작업만 1회 실행
+  python run.py watch      # 위 작업을 설정 주기대로 계속 반복 (켜두기용)
+  python run.py serve      # 대시보드를 집 와이파이에서 휴대폰으로 열기 (http://PC주소:8000)
+  python run.py demo       # 인터넷 없이 가짜 데이터로 알림/대시보드 미리보기
+"""
+import argparse
+import logging
+import os
+import random
+import sys
+import time
+from datetime import date, datetime
+
+import yaml
+
+from monitor import core, dashboard, notify
+from monitor.db import DB
+
+log = logging.getLogger("monitor")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_env():
+    p = os.path.join(HERE, ".env")
+    if os.path.exists(p):
+        for ln in open(p, encoding="utf-8"):
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, v = ln.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+def load_cfg():
+    with open(os.path.join(HERE, "config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    for k in ("db_path", "dashboard_path"):
+        if not os.path.isabs(cfg[k]):
+            cfg[k] = os.path.join(HERE, cfg[k])
+    return cfg
+
+
+def naver_client(cfg):
+    from monitor.naver import NaverLand
+    n = cfg["naver"]
+    return NaverLand(n["min_delay"], n["max_delay"])
+
+
+def cmd_setup(db, cfg):
+    nv = naver_client(cfg)
+    for gu, codes in cfg["target"]["gu"].items():
+        dongs = nv.dongs(codes["cortar"])
+        log.info("%s: 법정동 %d개", gu, len(dongs))
+        for d in dongs:
+            for c in nv.complexes_in_dong(d["cortarNo"]):
+                core.upsert_complex(db, c, gu, d["cortarName"])
+    tg = core.target_complexes(db, cfg)
+    print(f"대상 단지 {len(tg)}개 (세대수 {cfg['target']['min_households']} 이상)")
+    for c in tg:
+        print(f"  {c['gu']} {c['dong']:<6} {c['name']} ({c['households']}세대) #{c['complex_no']}")
+
+
+def cmd_poll(db, cfg):
+    from monitor.naver import NaverBlocked
+    tg = core.target_complexes(db, cfg)
+    if not tg:
+        sys.exit("단지 목록이 없습니다. 먼저 `python run.py setup` 을 실행하세요.")
+    tot = {"new": 0, "drop": 0, "gone": 0, "fail": 0, "ok": 0}
+    nv = naver_client(cfg)
+    for c in tg:
+        try:
+            arts = nv.articles(c["complex_no"], cfg["naver"]["max_pages_per_complex"])
+        except NaverBlocked as e:
+            log.warning("%s 조회 실패: %s", c["name"], e)
+            tot["fail"] += 1
+            if tot["fail"] >= 5 and tot["ok"] == 0:  # 처음부터 계속 막히면 이번 회차는 포기
+                break
+            continue
+        tot["ok"] += 1
+        s = core.ingest_listings(db, c["complex_no"], arts, cfg)
+        for k in s:
+            tot[k] += s[k]
+    if tot["ok"] == 0:
+        streak = int(db.get_kv("naver_fail_streak", 0) or 0) + 1
+        db.set_kv("naver_fail_streak", streak)
+        if streak in (2, 24):
+            notify.send_telegram("⚠️ 네이버 매물 조회가 연속으로 막히고 있어요. 지금 서버의 IP를 네이버가 차단한 것 같습니다.\n"
+                                 "실거래 알림은 계속 옵니다. 매물 조회는 README의 '한국 서버로 옮기기'를 참고하세요.")
+    else:
+        db.set_kv("naver_fail_streak", 0)
+        db.set_kv("last_poll_ok", datetime.now().isoformat(timespec="seconds"))
+    core.take_snapshot(db, cfg)
+    n = notify.flush_instant(db)
+    dashboard.build(db, cfg)
+    log.info("매물 조회 끝: %s, 알림 %d건", tot, n)
+
+
+def _recent_months(k=3):
+    today = date.today()
+    y, m = today.year, today.month
+    out = []
+    for _ in range(k):
+        out.append(f"{y}{m:02d}")
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return out
+
+
+def cmd_trades(db, cfg, months=3):
+    from monitor import molit
+    key = os.environ.get("MOLIT_SERVICE_KEY")
+    if not key:
+        log.warning("MOLIT_SERVICE_KEY 가 없어 실거래 조회를 건너뜁니다.")
+        return
+    baseline = db.get_kv("trades_baseline") is None
+    matcher = core.ComplexMatcher(db, cfg.get("trade_name_overrides"))
+    # 처음엔 12개월치를 조용히 쌓아 비교 기준으로 사용
+    for gu, codes in cfg["target"]["gu"].items():
+        rows = []
+        for ym in _recent_months(12 if baseline else months):
+            rows += molit.fetch_month(key, codes["lawd"], ym)
+        s = core.ingest_trades(db, rows, gu, cfg, matcher, baseline=baseline)
+        log.info("%s 실거래 %d건 처리: %s", gu, len(rows), s)
+    db.set_kv("trades_baseline", "done")
+    db.set_kv("last_trades_ok", datetime.now().isoformat(timespec="seconds"))
+    notify.flush_instant(db)
+    dashboard.build(db, cfg)
+
+
+def cmd_report(db, cfg):
+    notify.send_telegram(notify.daily_report(db, cfg))
+    path = dashboard.build(db, cfg)
+    notify.send_document(path, "대시보드 (휴대폰에서 열면 급매/변동/실거래 탭으로 볼 수 있어요)")
+
+
+def in_quiet(cfg):
+    a, b = cfg["schedule"]["quiet_hours"]
+    h = datetime.now().hour
+    return a <= h < b
+
+
+def cmd_watch(db, cfg):
+    sch = cfg["schedule"]
+    last_poll = last_trade = 0.0
+    last_report = db.get_kv("last_report_date")
+    if not core.target_complexes(db, cfg):
+        cmd_setup(db, cfg)
+    log.info("감시 시작 (Ctrl+C 로 종료)")
+    while True:
+        t = time.time()
+        try:
+            if not in_quiet(cfg):
+                if t - last_poll >= sch["listing_interval_min"] * 60:
+                    cmd_poll(db, cfg)
+                    last_poll = time.time()
+                if t - last_trade >= sch["trades_interval_min"] * 60:
+                    cmd_trades(db, cfg)
+                    last_trade = time.time()
+            today = date.today().isoformat()
+            if datetime.now().hour >= sch["daily_report_hour"] and last_report != today:
+                cmd_report(db, cfg)
+                last_report = today
+                db.set_kv("last_report_date", today)
+        except Exception as e:  # 하나 실패해도 계속 돌기
+            log.exception("작업 오류: %s", e)
+        time.sleep(60 + random.uniform(0, 30))
+
+
+def _due(db, key, minutes):
+    v = db.get_kv(key)
+    return v is None or (datetime.now() - datetime.fromisoformat(v)).total_seconds() >= minutes * 60 - 120
+
+
+def cmd_cycle(db, cfg):
+    """클라우드 예약실행용 1회 실행: 필요한 작업만 골라서 하고 끝남 (GitHub Actions 등)."""
+    from monitor.naver import NaverBlocked
+    sch = cfg["schedule"]
+    stamp = lambda k: db.set_kv(k, datetime.now().isoformat(timespec="seconds"))
+    if not core.target_complexes(db, cfg) or _due(db, "last_setup", 60 * 24 * 30):
+        try:
+            cmd_setup(db, cfg)
+            stamp("last_setup")
+        except NaverBlocked as e:
+            log.error("단지 목록 수집 실패: %s", e)
+            if db.get_kv("setup_block_alerted") is None:
+                notify.send_telegram("⚠️ 네이버가 이 서버의 접속을 막아 단지 목록을 못 가져왔어요. "
+                                     "README의 '한국 서버로 옮기기'를 참고하세요. 실거래 알림은 단지 목록이 생긴 뒤부터 옵니다.")
+                db.set_kv("setup_block_alerted", "1")
+    if core.target_complexes(db, cfg) and not in_quiet(cfg) and _due(db, "last_poll_try", sch["listing_interval_min"]):
+        stamp("last_poll_try")
+        cmd_poll(db, cfg)
+    if core.target_complexes(db, cfg) and _due(db, "last_trades_try", sch["trades_interval_min"]):
+        stamp("last_trades_try")
+        cmd_trades(db, cfg)
+    today = date.today().isoformat()
+    if datetime.now().hour >= sch["daily_report_hour"] and db.get_kv("last_report_date") != today:
+        notify.send_telegram(notify.daily_report(db, cfg))
+        db.set_kv("last_report_date", today)
+    out = os.environ.get("SITE_DIR")
+    path = dashboard.build(db, cfg, os.path.join(out, "index.html") if out else None)
+    log.info("대시보드: %s", path)
+
+
+def cmd_serve(cfg):
+    import http.server
+    import functools
+    d = os.path.dirname(cfg["dashboard_path"])
+    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=d)
+    print(f"http://<이 PC의 내부 IP>:8000/{os.path.basename(cfg['dashboard_path'])} 를 휴대폰에서 여세요")
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8000), h).serve_forever()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["setup", "poll", "trades", "report", "watch", "cycle", "serve", "demo"])
+    ap.add_argument("-v", action="store_true", help="자세한 로그")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.v else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%m-%d %H:%M:%S")
+    load_env()
+    cfg = load_cfg()
+    if a.cmd == "demo":
+        from monitor.demo import run_demo
+        return run_demo(cfg)
+    if a.cmd == "serve":
+        return cmd_serve(cfg)
+    db = DB(cfg["db_path"])
+    {"setup": cmd_setup, "poll": cmd_poll, "trades": cmd_trades,
+     "report": cmd_report, "watch": cmd_watch, "cycle": cmd_cycle}[a.cmd](db, cfg)
+
+
+if __name__ == "__main__":
+    main()
