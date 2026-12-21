@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "7 * * * *"      # 매시 7분 (GitHub 사정으로 몇 분~수십 분 늦을 수 있음)
   workflow_dispatch: {}        # Actions 탭에서 수동 실행 버튼
+  push:                        # 코드가 바뀌면 바로 한 번 실행
+    branches: [main]
+    paths-ignore: ["README.md", ".keepalive"]
 
 permissions:
   contents: write
