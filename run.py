@@ -256,11 +256,11 @@ def cmd_cycle(db, cfg):
     path = dashboard.build(db, cfg, os.path.join(out, "index.html") if out else None)
     log.info("대시보드: %s", path)
     if worked or db.get_kv("last_publish") is None:
-        if publish_site(path):
+        if publish_site(path, db):
             stamp("last_publish")
 
 
-def publish_site(path) -> bool:
+def publish_site(path, db_ref=None) -> bool:
     """서버에서 만든 (암호화된) 대시보드를 GitHub 저장소의 gh-pages 브랜치로 올려 웹페이지로 보이게 함."""
     import shutil
     import subprocess
@@ -282,7 +282,12 @@ def publish_site(path) -> bool:
             "commit", "-qm", "대시보드 갱신")
         r = git("push", "-q", "-f", url, "gh-pages")
         if r.returncode != 0:
-            log.error("웹페이지 올리기 실패: %s", r.stderr.replace(token, "***")[:300])
+            err = r.stderr.replace(token, "***")[:300]
+            log.error("웹페이지 올리기 실패: %s", err)
+            if db_ref and db_ref.get_kv("publish_fail_alert") != date.today().isoformat():
+                db_ref.set_kv("publish_fail_alert", date.today().isoformat())
+                notify.send_telegram("⚠️ 대시보드 웹페이지 올리기 실패. GitHub 토큰 권한(Gangnam-monitor 저장소, "
+                                     f"Contents: Read and write)을 확인하세요.\n{err[:200]}")
             return False
     return True
 
@@ -335,7 +340,8 @@ def handle_commands(db, cfg) -> bool:
                 f"마지막 매물 조회 {db.get_kv('last_poll_ok') or '-'}\n"
                 f"마지막 실거래 조회 {db.get_kv('last_trades_ok') or '-'}\n"
                 f"국토부 키 {'있음' if (os.environ.get('MOLIT_SERVICE_KEY') or db.get_kv('molit_key')) else '없음 (/key 로 등록)'}\n"
-                f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회")
+                f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회\n"
+                f"웹 대시보드: {'GitHub 토큰 없음' if not os.environ.get('GITHUB_TOKEN') else '마지막 게시 ' + (db.get_kv('last_publish') or '아직 없음')}")
         elif cmd == "/report":
             notify.send_telegram(notify.daily_report(db, cfg))
         elif cmd == "/now":
