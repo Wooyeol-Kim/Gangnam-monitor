@@ -84,8 +84,36 @@ def naver_client(cfg):
     return NaverLand(n["min_delay"], n["max_delay"])
 
 
+def all_gus(cfg) -> dict:
+    """강남3구 + 추가 단지가 있는 구 (구 이름 -> 코드)"""
+    out = dict(cfg["target"]["gu"])
+    for e in cfg.get("extra_complexes") or []:
+        out.setdefault(e["gu"], {"cortar": e["cortar"], "lawd": e["lawd"]})
+    return out
+
+
+def missing_extras(db, cfg) -> list:
+    from monitor.util import normalize_name
+    have = [normalize_name(r["name"]) for r in db.q("SELECT name FROM complexes")]
+    return [n for e in cfg.get("extra_complexes") or [] for n in e["names"]
+            if not any(normalize_name(n) in h for h in have)]
+
+
+def setup_extras(db, cfg, nv=None):
+    from monitor.util import normalize_name
+    nv = nv or naver_client(cfg)
+    for e in cfg.get("extra_complexes") or []:
+        wanted = [normalize_name(n) for n in e["names"]]
+        for d in nv.dongs(e["cortar"]):
+            for c in nv.complexes_in_dong(d["cortarNo"]):
+                if any(w in normalize_name(c.get("complexName")) for w in wanted):
+                    core.upsert_complex(db, c, e["gu"], d["cortarName"])
+                    log.info("추가 단지: %s (%s세대)", c.get("complexName"), c.get("totalHouseholdCount"))
+
+
 def cmd_setup(db, cfg):
     nv = naver_client(cfg)
+    setup_extras(db, cfg, nv)
     for gu, codes in cfg["target"]["gu"].items():
         dongs = nv.dongs(codes["cortar"])
         log.info("%s: 법정동 %d개", gu, len(dongs))
@@ -153,14 +181,17 @@ def cmd_trades(db, cfg, months=3):
     if not key:
         log.warning("MOLIT_SERVICE_KEY 가 없어 실거래 조회를 건너뜁니다.")
         return
-    baseline = db.get_kv("trades_baseline") is None
+    legacy = db.get_kv("trades_baseline") is not None
     matcher = core.ComplexMatcher(db, cfg.get("trade_name_overrides"))
-    # 처음엔 12개월치를 조용히 쌓아 비교 기준으로 사용
-    for gu, codes in cfg["target"]["gu"].items():
+    # 구마다 처음엔 12개월치를 조용히 쌓아 비교 기준으로 사용 (알림 없음)
+    for gu, codes in all_gus(cfg).items():
+        bkey = f"trades_baseline_{gu}"
+        baseline = db.get_kv(bkey) is None and not (legacy and gu in cfg["target"]["gu"])
         rows = []
         for ym in _recent_months(12 if baseline else months):
             rows += molit.fetch_month(key, codes["lawd"], ym)
         s = core.ingest_trades(db, rows, gu, cfg, matcher, baseline=baseline)
+        db.set_kv(bkey, "done")
         log.info("%s 실거래 %d건 처리: %s", gu, len(rows), s)
     db.set_kv("trades_baseline", "done")
     db.set_kv("last_trades_ok", datetime.now().isoformat(timespec="seconds"))
@@ -233,6 +264,17 @@ def cmd_cycle(db, cfg):
             if db.get_kv("setup_block_alerted") is None and os.environ.get("TELEGRAM_CHAT_ID"):
                 notify.send_telegram("⚠️ 네이버가 이 서버의 접속을 막아 단지 목록을 못 가져왔어요.")
                 db.set_kv("setup_block_alerted", "1")
+    if core.target_complexes(db, cfg) and missing_extras(db, cfg) and \
+            db.get_kv("extras_try") != date.today().isoformat():
+        db.set_kv("extras_try", date.today().isoformat())
+        try:
+            setup_extras(db, cfg)
+            found = [n for e in cfg.get("extra_complexes") or [] for n in e["names"]
+                     if n not in missing_extras(db, cfg)]
+            if found:
+                notify.send_telegram(f"➕ 추가 단지 등록: {', '.join(found)}. 다음 조회부터 함께 봐요.")
+        except NaverBlocked as e:
+            log.warning("추가 단지 등록 실패: %s", e)
     if core.target_complexes(db, cfg) and not in_quiet(cfg) and _due(db, "last_poll_try", sch["listing_interval_min"]):
         stamp("last_poll_try")
         cmd_poll(db, cfg)

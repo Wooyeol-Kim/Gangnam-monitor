@@ -35,7 +35,7 @@ main{padding:10px 12px 40px}.card{background:var(--card);border:1px solid var(--
 <nav id="tabs"><button data-t="urgent" class="on">급매</button><button data-t="events">최근 변동</button>
 <button data-t="listings">전체 매물</button><button data-t="loan">대출·근저당</button><button data-t="trades">실거래</button></nav></header>
 <div id="lock" hidden><p>비밀번호를 입력하세요</p><input id="pw" type="password" autocomplete="current-password"><br><button id="go">열기</button><p id="err" class="m"></p></div>
-<main hidden><div class="filters"><select id="gu"><option value="">전체 구</option><option>강남구</option><option>서초구</option><option>송파구</option></select>
+<main hidden><div class="filters"><select id="gu"><option value="">전체 구</option><option>강남구</option><option>서초구</option><option>송파구</option><option>강동구</option></select>
 <select id="area"><option value="">전체 평형</option><option value="0-50">~50㎡</option><option value="50-65">59㎡대</option><option value="65-80">74㎡대</option><option value="80-86">84㎡대</option></select></div>
 <div id="st" class="m"></div><div id="list"></div></main>
 <script>

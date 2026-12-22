@@ -132,13 +132,14 @@ def daily_report(db: DB, cfg) -> str:
     since = (today - timedelta(days=1)).isoformat()
     cnt = {r["type"]: r["n"] for r in db.q(
         "SELECT type, COUNT(*) n FROM events WHERE ts>=? GROUP BY type", (since,))}
-    lines = [f"<b>📊 강남3구 매물동향 {today.isoformat()}</b>",
+    lines = [f"<b>📊 강남3구(+관심단지) 매물동향 {today.isoformat()}</b>",
              f"(500세대↑ · 전용{cfg['target'].get('min_area_excl', 0):.0f}~{cfg['target']['max_area_excl']:.0f}㎡ · "
              f"{fmt_price(cfg['target']['max_price'])}↓ · 중복등록 제외)",
              f"지난 24시간: 신규 {cnt.get('new', 0)} · 급매 {cnt.get('urgent', 0)} · 가격인하 {cnt.get('price_drop', 0)}"
              f" · 내려감 {cnt.get('gone', 0)} · 실거래 {cnt.get('trade', 0)} · 해제 {cnt.get('cancel', 0)}", ""]
     t = cfg["target"]
-    for gu in t["gu"]:
+    gus = list(t["gu"]) + [e["gu"] for e in cfg.get("extra_complexes") or [] if e["gu"] not in t["gu"]]
+    for gu in dict.fromkeys(gus):
         r = db.one("""SELECT COUNT(DISTINCT l.complex_no||'|'||CAST(l.area_excl AS INT)||'|'||IFNULL(l.floor,'')||'|'||l.price) n,
                              COUNT(DISTINCT CASE WHEN l.in_scope=1 THEN l.complex_no||'|'||CAST(l.area_excl AS INT)||'|'||IFNULL(l.floor,'')||'|'||l.price END) s
                       FROM listings l JOIN complexes c USING(complex_no)
