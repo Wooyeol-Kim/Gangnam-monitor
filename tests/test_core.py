@@ -81,3 +81,15 @@ def test_gone_after_two_misses():
     core.ingest_listings(db, "1", [a("x", "15억")], CFG)
     ev = db.q("SELECT type, payload FROM events")
     assert [e["type"] for e in ev] == ["gone"] and '"days": ' in ev[0]["payload"]
+
+
+def test_exclusions():
+    db = DB(":memory:")
+    up = lambda no, name, dong, ymd: core.upsert_complex(
+        db, {"complexNo": no, "complexName": name, "totalHouseholdCount": 900, "useApproveYmd": ymd}, "송파구", dong)
+    up("1", "송파파인타운1단지", "장지동", "20071201")
+    up("2", "송파와이즈더샵", "장지동", "20171101")
+    up("3", "위례포레샤인15단지", "거여동", "20160801")
+    up("4", "힐스테이트송파위례", "학암동", "20170101")
+    up("5", "헬리오시티", "가락동", "20181231")
+    assert [c["complex_no"] for c in core.target_complexes(db, CFG)] == ["1", "5"]

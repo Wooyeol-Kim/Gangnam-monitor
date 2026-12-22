@@ -22,18 +22,29 @@ def upsert_complex(db: DB, c: dict, gu: str, dong: str):
     )
 
 
+def is_excluded(c, cfg) -> bool:
+    t = cfg["target"]
+    if c["dong"] in set(t.get("exclude_dongs") or []):
+        return True
+    if any(k in (c["name"] or "") for k in t.get("exclude_name_keywords") or []):
+        return True
+    after = (t.get("exclude_dong_built_after") or {}).get(c["dong"])
+    if after and (c["approve_ymd"] or "")[:8] >= str(after):
+        return True
+    return False
+
+
 def target_complexes(db: DB, cfg) -> list:
-    ex = set(cfg["target"].get("exclude_dongs") or [])
     return [c for c in db.q("SELECT * FROM complexes WHERE households >= ? ORDER BY gu, name",
-                            (cfg["target"]["min_households"],)) if c["dong"] not in ex]
+                            (cfg["target"]["min_households"],)) if not is_excluded(c, cfg)]
 
 
 def apply_exclusions(db: DB, cfg):
-    """제외한 동의 매물은 대시보드·요약에서 빠지도록 상태를 'excluded'로"""
-    ex = list(cfg["target"].get("exclude_dongs") or [])
+    """제외한 단지의 매물은 대시보드·요약에서 빠지도록 상태를 'excluded'로"""
+    ex = [c["complex_no"] for c in db.q("SELECT * FROM complexes") if is_excluded(c, cfg)]
     if ex:
-        db.x(f"""UPDATE listings SET status='excluded' WHERE status='active' AND complex_no IN
-                 (SELECT complex_no FROM complexes WHERE dong IN ({','.join('?' * len(ex))}))""", ex)
+        db.x(f"UPDATE listings SET status='excluded' WHERE status='active' AND complex_no IN "
+             f"({','.join('?' * len(ex))})", ex)
 
 
 # ---------------- 매물 ----------------
