@@ -305,8 +305,9 @@ def handle_commands(db, cfg) -> bool:
         db.set_kv("tg_offset", u["update_id"])
         m = u.get("message") or {}
         text = (m.get("text") or "").strip()
-        cmd, _, arg = text.partition(" ")
-        cmd = cmd.lower().split("@")[0]
+        parts = text.split(None, 1)  # 공백이든 줄바꿈이든 명령과 값을 나눔
+        cmd = parts[0].lower().split("@")[0] if parts else ""
+        arg = parts[1] if len(parts) > 1 else ""
         from_chat = str((m.get("chat") or {}).get("id"))
         # /here 대시보드비밀번호 : 알림 받을 곳을 이 채팅(예: 가족 단톡방)으로 옮기기
         if cmd == "/here" and from_chat != str(chat):
