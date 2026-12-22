@@ -243,6 +243,12 @@ def _due(db, key, minutes):
     return v is None or (datetime.now() - datetime.fromisoformat(v)).total_seconds() >= minutes * 60 - 120
 
 
+def _just_before_report(cfg, now=None) -> bool:
+    """요약 시각 직전 30분에는 새 매물 조회를 시작하지 않음 (조회가 길어져 요약이 늦어지는 것 방지)"""
+    now = now or datetime.now()
+    return now.hour == cfg["schedule"]["daily_report_hour"] - 1 and now.minute >= 30
+
+
 def cmd_cycle(db, cfg):
     """예약실행용 1회 실행: 지금 할 차례인 작업만 하고 끝남 (서버 cron, GitHub Actions 등)."""
     from monitor.naver import NaverBlocked
@@ -276,7 +282,15 @@ def cmd_cycle(db, cfg):
                 notify.send_telegram(f"➕ 추가 단지 등록: {', '.join(found)}. 다음 조회부터 함께 봐요.")
         except NaverBlocked as e:
             log.warning("추가 단지 등록 실패: %s", e)
-    if core.target_complexes(db, cfg) and not in_quiet(cfg) and _due(db, "last_poll_try", sch["listing_interval_min"]):
+    # 아침 요약은 오래 걸리는 매물 조회(20~30분)보다 먼저 보낸다
+    today = date.today().isoformat()
+    if core.target_complexes(db, cfg) and datetime.now().hour >= sch["daily_report_hour"] \
+            and db.get_kv("last_report_date") != today:
+        if notify.send_telegram(notify.daily_report(db, cfg)):
+            db.set_kv("last_report_date", today)
+        worked = True
+    if core.target_complexes(db, cfg) and not in_quiet(cfg) and not _just_before_report(cfg) \
+            and _due(db, "last_poll_try", sch["listing_interval_min"]):
         stamp("last_poll_try")
         cmd_poll(db, cfg)
         worked = True
@@ -289,11 +303,6 @@ def cmd_cycle(db, cfg):
             notify.send_telegram(f"⚠️ 국토부 실거래 조회 실패: {str(e)[:150]}\n"
                                  "키를 방금 받았다면 승인 반영까지 1시간쯤 걸릴 수 있어요. 6시간 뒤 다시 시도하고, "
                                  "/now 를 보내면 다음 실행 때 바로 다시 시도해요.")
-        worked = True
-    today = date.today().isoformat()
-    if datetime.now().hour >= sch["daily_report_hour"] and db.get_kv("last_report_date") != today:
-        notify.send_telegram(notify.daily_report(db, cfg))
-        db.set_kv("last_report_date", today)
         worked = True
     out = os.environ.get("SITE_DIR")
     path = dashboard.build(db, cfg, os.path.join(out, "index.html") if out else None)
