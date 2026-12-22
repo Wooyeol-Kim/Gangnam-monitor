@@ -249,6 +249,7 @@ def cmd_cycle(db, cfg):
     sch = cfg["schedule"]
     stamp = lambda k: db.set_kv(k, datetime.now().isoformat(timespec="seconds"))
     worked = handle_commands(db, cfg)
+    core.apply_exclusions(db, cfg)
     if not core.target_complexes(db, cfg) or _due(db, "last_setup", 60 * 24 * 30):
         try:
             cmd_setup(db, cfg)

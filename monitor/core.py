@@ -23,8 +23,17 @@ def upsert_complex(db: DB, c: dict, gu: str, dong: str):
 
 
 def target_complexes(db: DB, cfg) -> list:
-    return db.q("SELECT * FROM complexes WHERE households >= ? ORDER BY gu, name",
-                (cfg["target"]["min_households"],))
+    ex = set(cfg["target"].get("exclude_dongs") or [])
+    return [c for c in db.q("SELECT * FROM complexes WHERE households >= ? ORDER BY gu, name",
+                            (cfg["target"]["min_households"],)) if c["dong"] not in ex]
+
+
+def apply_exclusions(db: DB, cfg):
+    """제외한 동의 매물은 대시보드·요약에서 빠지도록 상태를 'excluded'로"""
+    ex = list(cfg["target"].get("exclude_dongs") or [])
+    if ex:
+        db.x(f"""UPDATE listings SET status='excluded' WHERE status='active' AND complex_no IN
+                 (SELECT complex_no FROM complexes WHERE dong IN ({','.join('?' * len(ex))}))""", ex)
 
 
 # ---------------- 매물 ----------------

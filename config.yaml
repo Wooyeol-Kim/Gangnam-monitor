@@ -7,6 +7,7 @@ target:
     서초구: {cortar: "1165000000", lawd: "11650"}
     송파구: {cortar: "1171000000", lawd: "11710"}
   min_households: 500      # 500세대 이상
+  exclude_dongs: ["거여동", "마천동"]   # 보지 않을 법정동
   max_price: 200000        # 20억 이하
   max_area_excl: 85.0      # 전용 85㎡ 이하 (84타입 이하)
   min_area_excl: 49.0      # 전용 49㎡ 이상 (원룸·소형 제외, 59타입부터). 다 보려면 0
