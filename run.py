@@ -239,7 +239,13 @@ def cmd_cycle(db, cfg):
         worked = True
     if core.target_complexes(db, cfg) and _due(db, "last_trades_try", sch["trades_interval_min"]):
         stamp("last_trades_try")
-        cmd_trades(db, cfg)
+        try:
+            cmd_trades(db, cfg)
+        except Exception as e:
+            log.exception("실거래 조회 실패")
+            notify.send_telegram(f"⚠️ 국토부 실거래 조회 실패: {str(e)[:150]}\n"
+                                 "키를 방금 받았다면 승인 반영까지 1시간쯤 걸릴 수 있어요. 6시간 뒤 다시 시도하고, "
+                                 "/now 를 보내면 다음 실행 때 바로 다시 시도해요.")
         worked = True
     today = date.today().isoformat()
     if datetime.now().hour >= sch["daily_report_hour"] and db.get_kv("last_report_date") != today:
