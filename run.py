@@ -298,11 +298,21 @@ def handle_commands(db, cfg) -> bool:
     for u in res.get("result", []):
         db.set_kv("tg_offset", u["update_id"])
         m = u.get("message") or {}
-        if str((m.get("chat") or {}).get("id")) != str(chat):
-            continue
         text = (m.get("text") or "").strip()
         cmd, _, arg = text.partition(" ")
         cmd = cmd.lower().split("@")[0]
+        from_chat = str((m.get("chat") or {}).get("id"))
+        # /here 대시보드비밀번호 : 알림 받을 곳을 이 채팅(예: 가족 단톡방)으로 옮기기
+        if cmd == "/here" and from_chat != str(chat):
+            pw = os.environ.get("DASHBOARD_PASSWORD")
+            if pw and arg.strip() == pw:
+                db.set_kv("telegram_chat_id", from_chat)
+                os.environ["TELEGRAM_CHAT_ID"] = from_chat
+                chat = from_chat
+                notify.send_telegram("✅ 이제 이 채팅방으로 급매 알림이 옵니다. 비밀번호가 보이니 이 메시지는 지워도 돼요.")
+            continue
+        if from_chat != str(chat):
+            continue
         if cmd in ("/key", "/molit"):
             if arg.strip():
                 db.set_kv("molit_key", arg.strip())
@@ -326,7 +336,8 @@ def handle_commands(db, cfg) -> bool:
             notify.send_telegram("🔄 다음 실행 때 바로 조회할게요.")
             worked = True
         elif text.startswith("/"):
-            notify.send_telegram("명령어: /status 상태 · /report 요약 · /now 바로 조회 · /key 국토부키")
+            notify.send_telegram("명령어: /status 상태 · /report 요약 · /now 바로 조회 · /key 국토부키\n"
+                                 "단톡방으로 알림 옮기기: 봇을 단톡방에 초대한 뒤 그 방에서 /here 대시보드비밀번호")
     return worked
 
 
