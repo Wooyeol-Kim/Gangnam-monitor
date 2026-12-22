@@ -67,4 +67,17 @@ def test_duplicate_listing_not_gone_and_small_excluded():
     a = lambda no, p, ar=59.9, fl="5/20": {"articleNo": no, "dealOrWarrantPrc": p, "area2": ar, "floorInfo": fl}
     core.ingest_listings(db, "1", [a("x", "15억"), a("y", "15억")], CFG)          # 같은 집 두 중개사
     core.ingest_listings(db, "1", [a("x", "15억"), a("s", "9억", 35.0)], CFG)    # y만 내려감, 소형 신규
+    core.ingest_listings(db, "1", [a("x", "15억"), a("s", "9억", 35.0)], CFG)
     assert [r["type"] for r in db.q("SELECT type FROM events")] == []
+
+
+def test_gone_after_two_misses():
+    db = _db()
+    a = lambda no, p: {"articleNo": no, "dealOrWarrantPrc": p, "area2": 59.9, "floorInfo": "3/20",
+                       "articleConfirmYmd": "20261201"}
+    core.ingest_listings(db, "1", [a("x", "15억"), a("y", "16억")], CFG)
+    core.ingest_listings(db, "1", [a("x", "15억")], CFG)
+    assert db.q("SELECT type FROM events") == []
+    core.ingest_listings(db, "1", [a("x", "15억")], CFG)
+    ev = db.q("SELECT type, payload FROM events")
+    assert [e["type"] for e in ev] == ["gone"] and '"days": ' in ev[0]["payload"]

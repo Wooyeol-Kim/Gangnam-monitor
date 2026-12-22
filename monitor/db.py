@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS listings (
   article_no TEXT PRIMARY KEY, complex_no TEXT, area_excl REAL, area_supply REAL,
   floor TEXT, direction TEXT, building TEXT, price INTEGER, first_price INTEGER,
   description TEXT, tags TEXT, confirm_ymd TEXT, realtor TEXT, same_addr_cnt INTEGER,
-  status TEXT DEFAULT 'active', in_scope INTEGER DEFAULT 1,
+  status TEXT DEFAULT 'active', in_scope INTEGER DEFAULT 1, miss_count INTEGER DEFAULT 0,
   first_seen TEXT, last_seen TEXT, gone_at TEXT, urgent_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_listings_complex ON listings(complex_no, status);
@@ -49,6 +49,10 @@ class DB:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(listings)")}
+        if "miss_count" not in cols:  # 이전 버전 DB 업그레이드
+            self.conn.execute("ALTER TABLE listings ADD COLUMN miss_count INTEGER DEFAULT 0")
+            self.conn.commit()
 
     def q(self, sql, args=()):
         return self.conn.execute(sql, args).fetchall()

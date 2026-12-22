@@ -82,7 +82,7 @@ def format_event(db: DB, e) -> str:
         if p.get("first") and p["first"] != p["old"]:
             body += f"\n최초호가 {fmt_price(p['first'])}"
     elif t == "gone":
-        body = f"{area} {floor} {fmt_price(p['price'])} · 등록 {p.get('days') or 0}일 만에 내려감"
+        body = f"{area} {floor} {fmt_price(p['price'])} · 등록 {p.get('days') or 0}일째 내려감"
     elif t == "trade":
         body = f"{area} {floor} <b>{fmt_price(p['price'])}</b> · 계약일 {p['deal_date']}"
         if p.get("prev_price"):
@@ -187,7 +187,8 @@ def _digest_line(db: DB, it) -> str:
     if "gone" in t and len(t) == 1:
         p = P["gone"]
         days = p.get("days")
-        return f" ✅ {area} {fl(p.get('floor'))} {sp(p['price'])} 내려감 <i>(거래완료 추정{f', 등록 {days}일' if days else ''})</i>"
+        listed = f", 등록 {days}일째" if days is not None else ""
+        return f" ✅ {area} {fl(p.get('floor'))} {sp(p['price'])} 내려감 <i>(거래완료 추정{listed})</i>"
     p = P.get("urgent") or P.get("price_drop")
     price = p.get("price") or p.get("new")
     url = article_url(it["ref"], it["cno"])

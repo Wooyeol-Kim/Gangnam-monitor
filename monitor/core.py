@@ -88,19 +88,25 @@ def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
                               "floor": a.get("floorInfo")})
         db.x(
             """UPDATE listings SET price=?, area_excl=?, floor=?, description=?, tags=?, confirm_ymd=?,
-               same_addr_cnt=?, status='active', gone_at=NULL, in_scope=?, last_seen=? WHERE article_no=?""",
+               same_addr_cnt=?, status='active', gone_at=NULL, miss_count=0, in_scope=?, last_seen=? WHERE article_no=?""",
             (price, area, a.get("floorInfo"), desc, tags, a.get("articleConfirmYmd"),
              int(a.get("sameAddrCnt") or 1), scope, ts, no),
         )
-    # 이번 조회에 없는 매물 = 내려감(거래완료 추정 또는 철회)
+    # 이번 조회에 없는 매물: 네이버 목록이 조회 중 순서가 바뀌어 잠깐 빠지는 경우가 있어서
+    # 2번 연속 안 보일 때만 '내려감(거래완료 추정 또는 철회)'으로 처리
     for r in db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,)):
-        if r["article_no"] not in seen:
-            db.x("UPDATE listings SET status='gone', gone_at=? WHERE article_no=?", (ts, r["article_no"]))
-            if r["in_scope"] and not _dup_active(db, complex_no, r["article_no"], r["area_excl"], r["floor"], r["price"]):
-                stats["gone"] += 1
-                db.add_event("gone", complex_no, r["article_no"],
-                             {"price": r["price"], "area": r["area_excl"], "floor": r["floor"],
-                              "days": _days_between(r["first_seen"], ts)})
+        if r["article_no"] in seen:
+            continue
+        miss = (r["miss_count"] or 0) + 1
+        if miss < 2:
+            db.x("UPDATE listings SET miss_count=? WHERE article_no=?", (miss, r["article_no"]))
+            continue
+        db.x("UPDATE listings SET status='gone', gone_at=?, miss_count=? WHERE article_no=?", (ts, miss, r["article_no"]))
+        if r["in_scope"] and not _dup_active(db, complex_no, r["article_no"], r["area_excl"], r["floor"], r["price"]):
+            stats["gone"] += 1
+            db.add_event("gone", complex_no, r["article_no"],
+                         {"price": r["price"], "area": r["area_excl"], "floor": r["floor"],
+                          "days": _listed_days(r, ts)})
     evaluate_urgent(db, complex_no, cfg, emit=not baseline)
     return stats
 
@@ -112,6 +118,16 @@ def _recent_urgent(db, complex_no, grp, floor, price, days=7) -> bool:
         if p.get("price") == price and p.get("floor") == floor and area_group(p.get("area")) == grp:
             return True
     return False
+
+
+def _listed_days(r, ts):
+    """네이버 매물 확인일자(articleConfirmYmd) 기준 등록 기간. 없으면 이 프로그램이 처음 본 날 기준."""
+    ymd = r["confirm_ymd"] or ""
+    if len(ymd) == 8 and ymd.isdigit():
+        start = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}T00:00:00"
+    else:
+        start = r["first_seen"]
+    return _days_between(start, ts)
 
 
 def _days_between(a, b):
