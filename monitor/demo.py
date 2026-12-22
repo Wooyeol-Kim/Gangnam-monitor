@@ -45,14 +45,14 @@ def run_demo(cfg):
         art("a2", "16억 9,000"),                       # 가격 인하 + 실거래 대비 싸짐
         art("a4", "18억 2,000"),                       # a3 내려감
         art("a5", "19억 5,000", 84.9),
-        art("a6", "16억 3,000", desc="급매 집주인 사정으로 빠른 매도"),  # 신규 급매
+        art("a6", "16억 3,000", desc="급매 집주인 근저당 정리 조건, 빠른 매도"),  # 신규 급매
     ], cfg)
     new_trade = [dict(base[0], price=171000, deal_date=d(3), floor="12")]
     core.ingest_trades(db, base + new_trade, "송파구", cfg, m)
     core.take_snapshot(db, cfg)
 
     print("\n========== 즉시 알림 (휴대폰 텔레그램으로 이렇게 옵니다) ==========")
-    notify.flush_instant(db)
+    notify.flush_instant(db, cfg)
     print("\n========== 매일 아침 요약 ==========")
     notify.send_telegram(notify.daily_report(db, cfg))
     out = dashboard.build(db, cfg, os.path.join(os.path.dirname(cfg["dashboard_path"]), "demo_dashboard.html"))

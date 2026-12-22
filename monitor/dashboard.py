@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 from .db import DB, now
 from .naver import article_url
+from .util import highlights
 
 TEMPLATE = """<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -26,13 +27,13 @@ main{padding:10px 12px 40px}.card{background:var(--card);border:1px solid var(--
 .t{font-weight:600}.p{font-size:17px;font-weight:700}.r{color:var(--acc);font-size:13px}.m{color:var(--mut);font-size:13px}
 .row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}a{color:inherit}
 .tag{display:inline-block;font-size:12px;padding:1px 6px;border-radius:6px;background:var(--line);margin-right:4px}
-.filters{display:flex;gap:6px;margin:6px 0}
+.filters{display:flex;gap:6px;margin:6px 0}.hl{display:inline-block;margin:3px 0;padding:2px 8px;border-radius:6px;background:#fff3bf;color:#8a5a00;font-weight:700;font-size:13px}
 #lock{padding:40px 20px;text-align:center}#lock input{font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--line);width:80%;max-width:280px}
 #lock button{margin-top:10px;font-size:16px;padding:10px 24px;border-radius:10px;border:0;background:var(--fg);color:var(--bg)}
 </style></head><body>
 <header><h1>강남3구 급매 모니터</h1><small>갱신 __UPDATED__ · 500세대↑ · 전용85㎡↓ · 가격조건 적용</small>
 <nav id="tabs"><button data-t="urgent" class="on">급매</button><button data-t="events">최근 변동</button>
-<button data-t="listings">전체 매물</button><button data-t="trades">실거래</button></nav></header>
+<button data-t="listings">전체 매물</button><button data-t="loan">대출·근저당</button><button data-t="trades">실거래</button></nav></header>
 <div id="lock" hidden><p>비밀번호를 입력하세요</p><input id="pw" type="password" autocomplete="current-password"><br><button id="go">열기</button><p id="err" class="m"></p></div>
 <main hidden><div class="filters"><select id="gu"><option value="">전체 구</option><option>강남구</option><option>서초구</option><option>송파구</option></select>
 <select id="area"><option value="">전체 평형</option><option value="0-50">~50㎡</option><option value="50-65">59㎡대</option><option value="65-80">74㎡대</option><option value="80-86">84㎡대</option></select></div>
@@ -44,7 +45,7 @@ const ok=x=>{const g=document.getElementById("gu").value,a=document.getElementBy
  if(g&&x.gu!==g)return false;if(a){const[lo,hi]=a.split("-").map(Number);if(!(x.area>=lo&&x.area<hi))return false}return true};
 const L=x=>`<div class="card"><div class="row"><span class="t">${x.name}</span><span class="p">${fp(x.price)}</span></div>
 <div class="m">${x.gu} ${x.dong} · 전용 ${x.area.toFixed(1)}㎡ · ${x.floor||"-"}층 · ${x.dir||""}</div>
-${x.urgent?`<div class="r">🔥 ${x.urgent}</div>`:""}${x.first&&x.first!==x.price?`<div class="m">최초호가 ${fp(x.first)}</div>`:""}
+${x.urgent?`<div class="r">🔥 ${x.urgent}</div>`:""}${x.hl?`<div class="hl">⚠️ ${x.hl} 언급</div>`:""}${x.first&&x.first!==x.price?`<div class="m">최초호가 ${fp(x.first)}</div>`:""}
 <div class="m">${x.desc||""}</div><div class="m">등록 ${x.since} · <a href="${x.url}">네이버</a></div></div>`;
 const E=x=>`<div class="card"><div class="row"><span class="t"><span class="tag">${x.label}</span>${x.name}</span><span class="m">${x.ts}</span></div>
 <div>${x.text}</div></div>`;
@@ -53,6 +54,7 @@ const T=x=>`<div class="card"><div class="row"><span class="t">${x.name}</span><
 function draw(){const el=document.getElementById("list");let h="";
  if(tab==="urgent")h=D.listings.filter(x=>x.urgent&&ok(x)).map(L).join("")||"<p class=m>현재 급매 후보 없음</p>";
  if(tab==="listings")h=D.listings.filter(ok).map(L).join("");
+ if(tab==="loan")h=D.listings.filter(x=>x.hl&&ok(x)).map(L).join("")||"<p class=m>해당 매물 없음</p>";
  if(tab==="events")h=D.events.filter(ok).map(E).join("")||"<p class=m>최근 변동 없음</p>";
  if(tab==="trades")h=D.trades.filter(ok).map(T).join("");el.innerHTML=h}
 document.getElementById("tabs").onclick=e=>{if(!e.target.dataset.t)return;tab=e.target.dataset.t;
@@ -99,7 +101,8 @@ def build(db: DB, cfg, path: str | None = None, password: str | None = None) -> 
     listings = [{
         "name": html.escape(r["name"] or ""), "gu": r["gu"], "dong": r["dong"], "area": r["area_excl"] or 0, "floor": r["floor"],
         "dir": r["direction"], "price": r["price"], "first": r["first_price"], "urgent": r["urgent_reason"],
-        "desc": html.escape((r["description"] or "")[:80]), "since": (r["first_seen"] or "")[:10],
+        "desc": html.escape((r["description"] or "")[:80]),
+        "hl": "/".join(highlights(f"{r['description']} {r['tags']}", cfg["urgent"].get("highlight_keywords", []))), "since": (r["first_seen"] or "")[:10],
         "url": article_url(r["article_no"], r["complex_no"]),
     } for r in db.q("""SELECT l.*, c.name, c.gu, c.dong FROM listings l JOIN complexes c USING(complex_no)
                       WHERE l.status='active' AND l.in_scope=1 AND c.households>=?

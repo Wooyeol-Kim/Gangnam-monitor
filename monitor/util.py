@@ -58,3 +58,11 @@ def diag(msg: str, level: str = "notice"):
         print(f"::{level} title=진단::{msg}", flush=True)
     else:
         print(f"[진단] {msg}", flush=True)
+
+
+def highlights(text: str, keywords) -> list[str]:
+    """띄어쓰기를 무시하고 강조 키워드 찾기. '집주인 근저당' 처럼 써도 잡힘."""
+    t = (text or "").replace(" ", "")
+    found = [k for k in keywords or [] if k.replace(" ", "") in t]
+    # '집주인근저당'이 잡혔으면 '근저당'은 중복이라 뺌
+    return [k for k in found if not any(k != o and k in o for o in found)]

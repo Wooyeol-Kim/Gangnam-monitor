@@ -9,7 +9,7 @@ import requests
 
 from .db import DB
 from .naver import article_url
-from .util import area_group, diag, fmt_price
+from .util import area_group, diag, fmt_price, highlights
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,17 @@ def _cname(db: DB, cno):
     return (f"{r['name']} ({r['gu']} {r['dong']})" if r else cno), (r["name"] if r else cno)
 
 
+HL_KEYS: list = []
+
+
+def _hl_line(db: DB, article_no) -> str:
+    r = db.one("SELECT description, tags FROM listings WHERE article_no=?", (article_no,))
+    if not r:
+        return ""
+    hl = highlights(f"{r['description']} {r['tags']}", HL_KEYS)
+    return f"\n⚠️ <b>{' · '.join(hl)}</b> 언급: {html.escape((r['description'] or '')[:60])}" if hl else ""
+
+
 def format_event(db: DB, e) -> str:
     p = json.loads(e["payload"])
     full, _ = _cname(db, e["complex_no"])
@@ -85,12 +96,16 @@ def format_event(db: DB, e) -> str:
     else:
         body = f"{area} {floor} {fmt_price(p.get('price'))}"
     link = ""
+    if t in ("urgent", "price_drop", "new", "relisted", "gone"):
+        body += _hl_line(db, e["ref"])
     if t in ("urgent", "price_drop", "new", "relisted"):
         link = f'\n<a href="{article_url(e["ref"], e["complex_no"])}">네이버에서 보기</a>'
     return f"{head}\n{body}{link}"
 
 
-def flush_instant(db: DB) -> int:
+def flush_instant(db: DB, cfg=None) -> int:
+    if cfg:
+        HL_KEYS[:] = cfg["urgent"].get("highlight_keywords", [])
     events = db.q("SELECT * FROM events WHERE notified=0 AND type IN (%s) ORDER BY id"
                   % ",".join("?" * len(INSTANT)), tuple(INSTANT))
     if not events:
@@ -111,6 +126,7 @@ def _discount(reason: str) -> float:
 
 
 def daily_report(db: DB, cfg) -> str:
+    HL_KEYS[:] = cfg["urgent"].get("highlight_keywords", [])
     today = date.today()
     week_ago = (today - timedelta(days=7)).isoformat()
     since = (today - timedelta(days=1)).isoformat()
@@ -149,8 +165,10 @@ def daily_report(db: DB, cfg) -> str:
     if urg:
         lines += ["", "<b>현재 급매 후보</b>"]
         for r in urg:
+            hl = highlights(f"{r['description']} {r['tags']}", HL_KEYS)
             lines.append(f"• {html.escape(r['name'])} {area_group(r['area_excl'])}㎡ {r['floor']}층 "
-                         f"<b>{fmt_price(r['price'])}</b> - {html.escape(r['urgent_reason'])}")
+                         f"<b>{fmt_price(r['price'])}</b> - {html.escape(r['urgent_reason'])}"
+                         + (f" · ⚠️<b>{'/'.join(hl)}</b>" if hl else ""))
     tr = db.q("""SELECT t.*, c.name FROM trades t JOIN complexes c USING(complex_no)
                  WHERE t.cancelled=0 AND t.trade_key IN (SELECT ref FROM events WHERE type='trade' AND ts>=?)
                  ORDER BY t.deal_date DESC LIMIT 15""", (since,))

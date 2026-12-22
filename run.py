@@ -129,7 +129,7 @@ def cmd_poll(db, cfg):
         db.set_kv("naver_fail_streak", 0)
         db.set_kv("last_poll_ok", datetime.now().isoformat(timespec="seconds"))
     core.take_snapshot(db, cfg)
-    n = notify.flush_instant(db)
+    n = notify.flush_instant(db, cfg)
     dashboard.build(db, cfg)
     log.info("매물 조회 끝: %s, 알림 %d건", tot, n)
     diag(f"매물 조회: 단지 성공 {tot['ok']} / 실패 {tot['fail']}, 신규 {tot['new']} 인하 {tot['drop']} 내려감 {tot['gone']}")
@@ -164,7 +164,7 @@ def cmd_trades(db, cfg, months=3):
         log.info("%s 실거래 %d건 처리: %s", gu, len(rows), s)
     db.set_kv("trades_baseline", "done")
     db.set_kv("last_trades_ok", datetime.now().isoformat(timespec="seconds"))
-    notify.flush_instant(db)
+    notify.flush_instant(db, cfg)
     dashboard.build(db, cfg)
 
 
