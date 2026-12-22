@@ -103,6 +103,112 @@ def format_event(db: DB, e) -> str:
     return f"{head}\n{body}{link}"
 
 
+def sp(man) -> str:
+    """짧은 가격: 169000 -> '16.9억', 163500 -> '16.35억', 8500 -> '8,500만'"""
+    if man is None:
+        return "-"
+    if man < 10000:
+        return f"{man:,}만"
+    return f"{man / 10000:.2f}".rstrip("0").rstrip(".") + "억"
+
+
+def sd(man) -> str:
+    """가격 차이: 9000 -> '9천', 12000 -> '1.2억'"""
+    man = abs(int(man))
+    if man >= 10000:
+        return sp(man)
+    return f"{man / 1000:.1f}".rstrip("0").rstrip(".") + "천" if man >= 1000 else f"{man}만"
+
+
+def fl(floor) -> str:
+    f = str(floor or "-").split("/")[0]
+    return f"{f}층"
+
+
+def short_reason(reason) -> str:
+    import re
+    r = (reason or "").replace("최근실거래 대비 ", "실거래比 ").replace("호가중위 대비 ", "호가比 ")
+    return re.sub(r"키워드:(\S+)", lambda m: "'" + m.group(1) + "'", r)
+
+
+RANK = {"urgent": 0, "price_drop": 1, "trade": 2, "cancel": 3, "gone": 4}
+
+
+def build_digest(db: DB, events) -> str:
+    """즉시 알림을 단지별로 묶고, 같은 매물(같은 집)의 여러 소식은 한 줄로 합친다."""
+    from .core import unit_key
+    items = {}   # key -> dict
+    for e in events:
+        p = json.loads(e["payload"])
+        if e["type"] in ("trade", "cancel"):
+            key = ("T", e["ref"], e["type"])
+        else:
+            key = ("L", unit_key(e["complex_no"], p.get("area"), p.get("floor"), p.get("price") or p.get("new")))
+        it = items.setdefault(key, {"cno": e["complex_no"], "types": set(), "p": {}, "ref": e["ref"]})
+        it["types"].add(e["type"])
+        it["p"].setdefault(e["type"], p)
+    groups = {}
+    for it in items.values():
+        it["rank"] = min(RANK[t] for t in it["types"])
+        groups.setdefault(it["cno"], []).append(it)
+    counts = {}
+    for it in items.values():
+        for t in it["types"]:
+            counts[t] = counts.get(t, 0) + 1
+    label = {"urgent": "급매", "price_drop": "인하", "trade": "실거래", "cancel": "해제", "gone": "내려감"}
+    head = "🔔 <b>새 소식</b> " + " · ".join(f"{label[t]} {counts[t]}" for t in RANK if counts.get(t))
+    out = [head]
+    for cno, its in sorted(groups.items(), key=lambda kv: (min(i["rank"] for i in kv[1]), kv[0])):
+        r = db.one("SELECT name, gu, dong FROM complexes WHERE complex_no=?", (cno,))
+        out.append("")
+        out.append(f"🏢 <b>{html.escape(r['name'] if r else cno)}</b>  <i>{r['gu'] if r else ''} {r['dong'] if r else ''}</i>")
+        for it in sorted(its, key=lambda i: (i["rank"], (i["p"].get("urgent") or i["p"].get("price_drop") or
+                                                        next(iter(i["p"].values()))).get("price") or 0)):
+            out.append(_digest_line(db, it))
+    return "\n".join(out)
+
+
+def _digest_line(db: DB, it) -> str:
+    t, P = it["types"], it["p"]
+    any_p = next(iter(P.values()))
+    area = f"{area_group(any_p.get('area'))}㎡" if any_p.get("area") else ""
+    if "trade" in t or "cancel" in t:
+        k = "trade" if "trade" in t else "cancel"
+        p = P[k]
+        dd = (p.get("deal_date") or "")[5:].replace("-", "/")
+        if k == "cancel":
+            return f" ↩️ {area} {fl(p.get('floor'))} {sp(p['price'])} 거래해제 <i>(계약 {dd})</i>"
+        extra = ""
+        if p.get("prev_price"):
+            d = p["price"] - p["prev_price"]
+            extra = f" · 직전 {sp(p['prev_price'])} {'▲' if d > 0 else '▼' if d < 0 else '='}{sd(d) if d else ''}"
+        return f" 🧾 {area} {fl(p.get('floor'))} <b>{sp(p['price'])}</b> 계약 {dd}{extra}"
+    icons = ("🔥" if "urgent" in t else "") + ("📉" if "price_drop" in t else "") + ("✅" if t == {"gone"} else "")
+    if "gone" in t and len(t) == 1:
+        p = P["gone"]
+        days = p.get("days")
+        return f" ✅ {area} {fl(p.get('floor'))} {sp(p['price'])} 내려감 <i>(거래완료 추정{f', 등록 {days}일' if days else ''})</i>"
+    p = P.get("urgent") or P.get("price_drop")
+    price = p.get("price") or p.get("new")
+    url = article_url(it["ref"], it["cno"])
+    line = f" {icons} {area} {fl(p.get('floor'))} <a href=\"{url}\"><b>{sp(price)}</b></a>"
+    if "price_drop" in t:
+        d = P["price_drop"]
+        line += f" <i>({sp(d['old'])}에서 ▼{sd(d['old'] - d['new'])})</i>"
+    if "urgent" in t:
+        line += f"  {html.escape(short_reason(P['urgent']['reason']), quote=False)}"
+    line += _hl_line_short(db, it["ref"])
+    return line
+
+
+def _hl_line_short(db: DB, article_no) -> str:
+    r = db.one("SELECT description, tags FROM listings WHERE article_no=?", (article_no,))
+    if not r:
+        return ""
+    hl = highlights(f"{r['description']} {r['tags']}", HL_KEYS)
+    return f"\n     ⚠️ <b>{' · '.join(hl)}</b>" if hl else ""
+
+
 def flush_instant(db: DB, cfg=None) -> int:
     if cfg:
         HL_KEYS[:] = cfg["urgent"].get("highlight_keywords", [])
@@ -110,11 +216,7 @@ def flush_instant(db: DB, cfg=None) -> int:
                   % ",".join("?" * len(INSTANT)), tuple(INSTANT))
     if not events:
         return 0
-    # 급매 > 가격인하 > 실거래 > 해제 > 내려감 순으로 묶어 한 번에
-    order = ["urgent", "price_drop", "trade", "cancel", "gone"]
-    events = sorted(events, key=lambda e: (order.index(e["type"]), e["id"]))
-    text = "\n\n".join(format_event(db, e) for e in events)
-    if send_telegram(text):
+    if send_telegram(build_digest(db, events)):
         db.x("UPDATE events SET notified=1 WHERE id IN (%s)" % ",".join(str(e["id"]) for e in events))
     return len(events)
 
@@ -164,20 +266,26 @@ def daily_report(db: DB, cfg) -> str:
     urg.sort(key=lambda r: _discount(r["urgent_reason"]), reverse=True)
     urg = urg[:15]
     if urg:
-        lines += ["", "<b>현재 급매 후보</b>"]
+        lines += ["", "🔥 <b>현재 급매 후보</b> <i>(할인 큰 순)</i>"]
+        by_c = {}
         for r in urg:
-            hl = highlights(f"{r['description']} {r['tags']}", HL_KEYS)
-            lines.append(f"• {html.escape(r['name'])} {area_group(r['area_excl'])}㎡ {r['floor']}층 "
-                         f"<b>{fmt_price(r['price'])}</b> - {html.escape(r['urgent_reason'])}"
-                         + (f" · ⚠️<b>{'/'.join(hl)}</b>" if hl else ""))
+            by_c.setdefault(r["name"], []).append(r)
+        for name, rs in by_c.items():
+            lines.append(f"🏢 <b>{html.escape(name)}</b>")
+            for r in rs:
+                hl = highlights(f"{r['description']} {r['tags']}", HL_KEYS)
+                url = article_url(r["article_no"], r["complex_no"])
+                lines.append(f"   {area_group(r['area_excl'])}㎡ {fl(r['floor'])} "
+                             f"<a href=\"{url}\"><b>{sp(r['price'])}</b></a>  {html.escape(short_reason(r['urgent_reason']), quote=False)}"
+                             + (f" ⚠️<b>{'/'.join(hl)}</b>" if hl else ""))
     tr = db.q("""SELECT t.*, c.name FROM trades t JOIN complexes c USING(complex_no)
                  WHERE t.cancelled=0 AND t.trade_key IN (SELECT ref FROM events WHERE type='trade' AND ts>=?)
                  ORDER BY t.deal_date DESC LIMIT 15""", (since,))
     if tr:
-        lines += ["", "<b>새로 신고된 실거래</b>"]
+        lines += ["", "🧾 <b>새로 신고된 실거래</b>"]
         for r in tr:
-            lines.append(f"• {html.escape(r['name'])} {area_group(r['area_excl'])}㎡ {r['floor']}층 "
-                         f"{fmt_price(r['price'])} ({r['deal_date']})")
+            lines.append(f"• {html.escape(r['name'])} {area_group(r['area_excl'])}㎡ {fl(r['floor'])} "
+                         f"<b>{sp(r['price'])}</b> <i>(계약 {r['deal_date'][5:].replace('-', '/')})</i>")
     return "\n".join(lines)
 
 
