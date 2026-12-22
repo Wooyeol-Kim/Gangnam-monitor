@@ -1,5 +1,6 @@
 """수집 결과를 DB에 반영하고 변화(신규/급매/가격인하/내려감/실거래/해제)를 이벤트로 남긴다."""
 import difflib
+import json
 import logging
 from datetime import date, datetime, timedelta
 
@@ -29,7 +30,21 @@ def target_complexes(db: DB, cfg) -> list:
 # ---------------- 매물 ----------------
 def _in_scope(price, area, cfg) -> bool:
     t = cfg["target"]
-    return price is not None and area is not None and price <= t["max_price"] and area <= t["max_area_excl"]
+    return (price is not None and area is not None and price <= t["max_price"]
+            and t.get("min_area_excl", 0) <= area <= t["max_area_excl"])
+
+
+def unit_key(complex_no, area, floor, price):
+    """같은 집을 여러 중개사가 올린 경우를 하나로 보기 위한 키"""
+    return f"{complex_no}|{area_group(area)}|{floor}|{price}"
+
+
+def _dup_active(db, complex_no, article_no, area, floor, price) -> bool:
+    for r in db.q("SELECT area_excl FROM listings WHERE complex_no=? AND status='active' AND article_no<>? "
+                  "AND floor IS ? AND price IS ?", (complex_no, article_no, floor, price)):
+        if area_group(r["area_excl"]) == area_group(area):
+            return True
+    return False
 
 
 def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
@@ -57,7 +72,7 @@ def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
                  int(a.get("sameAddrCnt") or 1), scope, ts, ts),
             )
             db.x("INSERT INTO price_history VALUES (?,?,?)", (no, price, ts))
-            if not baseline and scope:
+            if not baseline and scope and not _dup_active(db, complex_no, no, area, a.get("floorInfo"), price):
                 stats["new"] += 1
                 db.add_event("new", complex_no, no, {"price": price, "area": area, "floor": a.get("floorInfo")})
             continue
@@ -81,13 +96,22 @@ def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
     for r in db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,)):
         if r["article_no"] not in seen:
             db.x("UPDATE listings SET status='gone', gone_at=? WHERE article_no=?", (ts, r["article_no"]))
-            if r["in_scope"]:
+            if r["in_scope"] and not _dup_active(db, complex_no, r["article_no"], r["area_excl"], r["floor"], r["price"]):
                 stats["gone"] += 1
                 db.add_event("gone", complex_no, r["article_no"],
                              {"price": r["price"], "area": r["area_excl"], "floor": r["floor"],
                               "days": _days_between(r["first_seen"], ts)})
     evaluate_urgent(db, complex_no, cfg, emit=not baseline)
     return stats
+
+
+def _recent_urgent(db, complex_no, grp, floor, price, days=7) -> bool:
+    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    for e in db.q("SELECT payload FROM events WHERE type='urgent' AND complex_no=? AND ts>=?", (complex_no, since)):
+        p = json.loads(e["payload"])
+        if p.get("price") == price and p.get("floor") == floor and area_group(p.get("area")) == grp:
+            return True
+    return False
 
 
 def _days_between(a, b):
@@ -128,12 +152,14 @@ def evaluate_urgent(db: DB, complex_no: str, cfg, emit=True):
                 reasons.append(f"최근실거래 대비 -{(1 - p / med_trade) * 100:.1f}%")
             text = f"{r['description'] or ''} {r['tags'] or ''}"
             kw = [k for k in u["keywords"] if k in text]
-            if kw:
+            kw_ok = p and (med_list is None or p <= med_list * (1 - u.get("keyword_max_vs_median_pct", 0) / 100))
+            if kw and (reasons or kw_ok):
                 reasons.append("키워드:" + "/".join(kw))
             reason = " · ".join(reasons) or None
             if reason != r["urgent_reason"]:
                 db.x("UPDATE listings SET urgent_reason=? WHERE article_no=?", (reason, r["article_no"]))
-                if reason and not r["urgent_reason"] and emit and r["in_scope"]:
+                if reason and not r["urgent_reason"] and emit and r["in_scope"] and \
+                        not _recent_urgent(db, complex_no, grp, r["floor"], p):
                     db.add_event("urgent", complex_no, r["article_no"], {
                         "price": p, "area": r["area_excl"], "floor": r["floor"], "reason": reason,
                         "listing_median": med_list, "trade_median": med_trade, "trade_n": n_trade,

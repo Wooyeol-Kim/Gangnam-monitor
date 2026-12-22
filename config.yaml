@@ -9,6 +9,7 @@ target:
   min_households: 500      # 500세대 이상
   max_price: 200000        # 20억 이하
   max_area_excl: 85.0      # 전용 85㎡ 이하 (84타입 이하)
+  min_area_excl: 49.0      # 전용 49㎡ 이상 (원룸·소형 제외, 59타입부터). 다 보려면 0
 
 # 급매 판정 기준 (하나라도 맞으면 급매로 봄)
 urgent:
@@ -17,7 +18,8 @@ urgent:
   recent_trade_months: 6          # 실거래 비교 기간
   min_trades_for_compare: 2       # 실거래가 이만큼 있어야 비교
   min_listings_for_compare: 3     # 같은 평형 매물이 이만큼 있어야 호가 비교
-  keywords: ["급매", "급급매", "급처", "가격조정", "최저가"]
+  keywords: ["급매", "급급매", "급처"]   # 키워드는 가격이 같은 평형 호가 중위값 이하일 때만 인정
+  keyword_max_vs_median_pct: 0           # 키워드 매물이 중위값보다 이 %만큼은 싸야 인정 (0 = 중위값 이하)
   price_drop_alert: true          # 기존 매물 가격 인하 시 알림
 
 schedule:

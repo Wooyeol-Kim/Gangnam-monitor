@@ -60,3 +60,11 @@ def test_out_of_scope_no_alert():
     core.ingest_listings(db, "1", [a("x", "21억"), a("y", "15억", 114.9)], CFG)
     core.ingest_listings(db, "1", [a("x", "20억 5,000"), a("z", "16억")], CFG)  # y 사라짐(범위밖), x 인하(범위밖)
     assert [r["type"] for r in db.q("SELECT type FROM events")] == ["new"]
+
+
+def test_duplicate_listing_not_gone_and_small_excluded():
+    db = _db()
+    a = lambda no, p, ar=59.9, fl="5/20": {"articleNo": no, "dealOrWarrantPrc": p, "area2": ar, "floorInfo": fl}
+    core.ingest_listings(db, "1", [a("x", "15억"), a("y", "15억")], CFG)          # 같은 집 두 중개사
+    core.ingest_listings(db, "1", [a("x", "15억"), a("s", "9억", 35.0)], CFG)    # y만 내려감, 소형 신규
+    assert [r["type"] for r in db.q("SELECT type FROM events")] == []

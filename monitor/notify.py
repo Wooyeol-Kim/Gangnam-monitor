@@ -104,6 +104,12 @@ def flush_instant(db: DB) -> int:
     return len(events)
 
 
+def _discount(reason: str) -> float:
+    import re
+    nums = [float(x) for x in re.findall(r"-(\d+(?:\.\d+)?)%", reason or "")]
+    return max(nums) if nums else 0.0
+
+
 def daily_report(db: DB, cfg) -> str:
     today = date.today()
     week_ago = (today - timedelta(days=7)).isoformat()
@@ -111,12 +117,15 @@ def daily_report(db: DB, cfg) -> str:
     cnt = {r["type"]: r["n"] for r in db.q(
         "SELECT type, COUNT(*) n FROM events WHERE ts>=? GROUP BY type", (since,))}
     lines = [f"<b>📊 강남3구 매물동향 {today.isoformat()}</b>",
-             f"(500세대↑ · 전용85㎡↓ · {fmt_price(cfg['target']['max_price'])}↓)",
+             f"(500세대↑ · 전용{cfg['target'].get('min_area_excl', 0):.0f}~{cfg['target']['max_area_excl']:.0f}㎡ · "
+             f"{fmt_price(cfg['target']['max_price'])}↓ · 중복등록 제외)",
              f"지난 24시간: 신규 {cnt.get('new', 0)} · 급매 {cnt.get('urgent', 0)} · 가격인하 {cnt.get('price_drop', 0)}"
              f" · 내려감 {cnt.get('gone', 0)} · 실거래 {cnt.get('trade', 0)} · 해제 {cnt.get('cancel', 0)}", ""]
     t = cfg["target"]
     for gu in t["gu"]:
-        r = db.one("""SELECT COUNT(*) n, SUM(l.in_scope) s FROM listings l JOIN complexes c USING(complex_no)
+        r = db.one("""SELECT COUNT(DISTINCT l.complex_no||'|'||CAST(l.area_excl AS INT)||'|'||IFNULL(l.floor,'')||'|'||l.price) n,
+                             COUNT(DISTINCT CASE WHEN l.in_scope=1 THEN l.complex_no||'|'||CAST(l.area_excl AS INT)||'|'||IFNULL(l.floor,'')||'|'||l.price END) s
+                      FROM listings l JOIN complexes c USING(complex_no)
                       WHERE c.gu=? AND l.status='active' AND l.area_excl<=? AND c.households>=?""",
                    (gu, t["max_area_excl"], t["min_households"]))
         prev = db.one("""SELECT SUM(cnt) n FROM snapshots s JOIN complexes c USING(complex_no)
@@ -126,10 +135,17 @@ def daily_report(db: DB, cfg) -> str:
         if prev:
             d = r["n"] - prev
             trend = f" (1주 전 {prev}건, {'+' if d >= 0 else ''}{d})"
-        lines.append(f"• {gu}: 85㎡↓ 매물 {r['n']}건{trend} · 그중 가격조건 충족 {r['s'] or 0}건")
-    urg = db.q("""SELECT l.*, c.name FROM listings l JOIN complexes c USING(complex_no)
-                  WHERE l.status='active' AND l.in_scope=1 AND l.urgent_reason IS NOT NULL
-                  ORDER BY l.price LIMIT 15""")
+        lines.append(f"• {gu}: 85㎡↓ 매물 {r['n']}건{trend} · 그중 조건 충족 {r['s'] or 0}건")
+    urg, seen = [], set()
+    for r in db.q("""SELECT l.*, c.name FROM listings l JOIN complexes c USING(complex_no)
+                     WHERE l.status='active' AND l.in_scope=1 AND l.urgent_reason IS NOT NULL
+                     ORDER BY l.price"""):
+        k = (r["complex_no"], area_group(r["area_excl"]), r["floor"], r["price"])
+        if k not in seen:
+            seen.add(k)
+            urg.append(r)
+    urg.sort(key=lambda r: _discount(r["urgent_reason"]), reverse=True)
+    urg = urg[:15]
     if urg:
         lines += ["", "<b>현재 급매 후보</b>"]
         for r in urg:
