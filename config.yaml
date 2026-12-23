@@ -34,14 +34,14 @@ urgent:
   highlight_keywords: ["집주인대출", "집주인근저당", "근저당"]          # 기존 매물 가격 인하 시 알림
 
 schedule:
-  listing_interval_min: 60        # 매물 조회 주기(분). 네이버 차단을 피하려면 30분 이상 권장
+  listing_interval_min: 120       # 매물 조회 주기(분). 자주 하면 네이버가 막음. 막히면 4시간, 8시간, 12시간으로 늘려 쉼
   trades_interval_min: 360        # 국토부 실거래 조회 주기(분)
   quiet_hours: [1, 7]             # 이 시간대(시)엔 조회 쉬기
   daily_report_hour: 8            # 매일 아침 매물동향 요약 발송 시각
 
 naver:
-  min_delay: 1.2                  # 요청 간 최소 대기(초)
-  max_delay: 4.0
+  min_delay: 2.5                  # 요청 간 최소 대기(초)
+  max_delay: 8.0
   max_pages_per_complex: 30
 
 # 국토부 단지명과 네이버 단지명이 다를 때 직접 연결 (국토부 aptNm: 네이버 complexNo)

@@ -22,6 +22,7 @@ def _types(db):
 
 def _client(monkeypatch, pages):
     nv = NaverLand.__new__(NaverLand)
+    nv.last_status = 200
     it = iter(pages)
     monkeypatch.setattr(nv, "get", lambda *x, **k: next(it), raising=False)
     return nv
@@ -30,9 +31,9 @@ def _client(monkeypatch, pages):
 def test_partial_responses_are_flagged(monkeypatch):
     ok = {"articleList": [a("x")], "isMoreData": True}
     assert _client(monkeypatch, [ok, {"articleList": [], "isMoreData": False}]).articles("1")[1] is True
-    assert _client(monkeypatch, [ok, None]).articles("1") == ([a("x")], False)
-    assert _client(monkeypatch, [None]).articles("1") == ([], False)
-    assert _client(monkeypatch, [{"error": 1}]).articles("1") == ([], False)
+    assert _client(monkeypatch, [ok, None]).articles("1") == ([a("x")], False, None)
+    assert _client(monkeypatch, [None]).articles("1") == ([], False, None)
+    assert _client(monkeypatch, [{"error": 1}]).articles("1") == ([], False, None)
     assert _client(monkeypatch, [ok, ok]).articles("1", max_pages=2)[1] is False
 
 
@@ -84,3 +85,50 @@ def test_many_gone_collapsed():
         db.add_event("gone", "1", str(i), {"price": 150000 + i * 1000, "area": 59.9, "floor": f"{i}/20", "days": 1})
     txt = notify.build_digest(db, db.q("SELECT * FROM events"))
     assert "내려감 5건: 59㎡ 5건(15억~15.4억)" in txt and txt.count("✅") == 1
+
+
+def test_stops_after_price_cap_only_when_sorted(monkeypatch):
+    pg = lambda *p: {"articleList": [a(str(i) + x, x) for i, x in enumerate(p)], "isMoreData": True}
+    arts, complete, upto = _client(monkeypatch, [pg("15억", "19억"), pg("21억", "22억")]).articles("1", stop_price=200000)
+    assert (len(arts), complete, upto) == (4, True, 220000)
+    out = _client(monkeypatch, [pg("19억", "15억"), pg("21억", "22억")]).articles("1", max_pages=2, stop_price=200000)
+    assert out[1] is False
+
+
+def test_expensive_listings_kept_on_light_scan():
+    db = _db()
+    core.ingest_listings(db, "1", [a("x"), a("y", "16억", "7/20"), a("z", "25억", "9/20")], CFG)
+    for _ in range(3):
+        core.ingest_listings(db, "1", [a("x")], CFG, upto=220000)
+    st = {r["article_no"]: r["status"] for r in db.q("SELECT * FROM listings")}
+    assert st == {"x": "active", "y": "gone", "z": "active"}
+
+
+class FakeNaver:
+    problem = "HTTP 429"
+
+    def __init__(self, ok):
+        self.ok, self.calls = ok, []
+
+    def articles(self, no, *x, **k):
+        self.calls.append(no)
+        return ([a("n" + no)], True, None) if len(self.calls) <= self.ok else ([], False, None)
+
+
+def test_stops_hammering_backs_off_and_recovers(monkeypatch, tmp_path):
+    db, sent = DB(":memory:"), []
+    for i in range(10):
+        core.upsert_complex(db, {"complexNo": str(i), "complexName": "A", "totalHouseholdCount": 900}, "송파구", "가락동")
+    monkeypatch.setattr(notify, "send_telegram", lambda t: sent.append(t) or True)
+    monkeypatch.setattr(run.dashboard, "build", lambda *x: "")
+    nv = FakeNaver(4)
+    monkeypatch.setattr(run, "naver_client", lambda cfg: nv)
+    run.cmd_poll(db, CFG)
+    assert len(nv.calls) == 7 and db.get_kv("naver_fail_streak") == "1" and "429" in sent[0]
+    done = set(nv.calls[:4])
+    nv2 = FakeNaver(99)
+    monkeypatch.setattr(run, "naver_client", lambda cfg: nv2)
+    run.cmd_poll(db, CFG)
+    assert not set(nv2.calls[:6]) & done
+    assert db.get_kv("naver_fail_streak") == "0" and "다시 돼요" in sent[-1]
+    assert [run.poll_interval(CFG, n) for n in range(5)] == [120, 240, 480, 720, 720]

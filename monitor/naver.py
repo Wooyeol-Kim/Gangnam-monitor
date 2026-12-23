@@ -10,6 +10,8 @@ import random
 import re
 import time
 
+from .util import parse_price
+
 log = logging.getLogger(__name__)
 
 BASE = "https://new.land.naver.com"
@@ -38,6 +40,7 @@ class NaverLand:
         self.delay = min_delay
         self._ready = False
         self.last_status = None
+        self.problem = ""   # 마지막 실패 이유 (/status, 알림용)
 
     def _init(self):
         try:
@@ -60,7 +63,7 @@ class NaverLand:
         self._ready = True
         time.sleep(2)
 
-    def get(self, path, params=None, retries=5):
+    def get(self, path, params=None, retries=3):
         if not self._ready:
             self._init()
         for attempt in range(retries):
@@ -68,6 +71,8 @@ class NaverLand:
             try:
                 r = self.s.get(BASE + path, params=params, timeout=20)
             except Exception as e:  # 네트워크 오류
+                self.last_status = None
+                self.problem = f"접속 실패({type(e).__name__})"
                 log.warning("요청 오류 %s: %s", path, e)
                 time.sleep(2 ** attempt * 2)
                 continue
@@ -78,17 +83,19 @@ class NaverLand:
                 except ValueError:
                     # 로그인/차단 페이지(HTML)가 오는 경우: 토큰 재발급 후 재시도
                     log.warning("JSON 아님(차단 의심) %s", path)
+                    self.problem = "매물 대신 웹페이지가 옴(HTTP 200)"
                     self._ready = False
                     self._init()
                     continue
                 self.delay = max(self.min_delay, self.delay * 0.95)
                 return data
+            self.problem = f"HTTP {r.status_code}" + (" 요청이 너무 많음" if r.status_code == 429 else "")
             if r.status_code == 401:
                 self._init()
                 continue
             if r.status_code == 429:
                 self.delay = min(self.max_delay, self.delay * 1.5)
-                wait = 2 ** attempt * 5
+                wait = 2 ** attempt * 15
                 log.warning("429 요청 과다. %ss 대기", wait)
                 time.sleep(wait)
                 continue
@@ -111,11 +118,13 @@ class NaverLand:
         return data.get("complexList", [])
 
     # ---- 매물 ----
-    def articles(self, complex_no: str, max_pages=30) -> tuple[list[dict], bool]:
-        """단지의 아파트 매매 매물 (같은 집 중복 등록은 묶어서)과, 끝까지 다 받았는지 여부.
+    def articles(self, complex_no: str, max_pages=30, stop_price=None) -> tuple[list[dict], bool, int | None]:
+        """단지의 아파트 매매 매물을 싼 순서로 받는다 (같은 집 중복 등록은 묶어서).
 
+        돌려주는 값: (매물, 정상적으로 다 받았는지, 어느 가격까지 받았는지[None=전부])
+        stop_price 를 주면 그 가격을 넘는 쪽에서 멈춰 요청 수를 줄인다.
         다 받지 못했으면(빈 응답, 형식 이상, 페이지 한도) 못 본 매물을 '내려감'으로 판단하면 안 된다."""
-        out, page = [], 1
+        out, page, prices = [], 1, []
         while page <= max_pages:
             data = self.get(
                 f"/api/articles/complex/{complex_no}",
@@ -129,16 +138,28 @@ class NaverLand:
                     "page": page,
                 },
             )
-            if not isinstance(data, dict) or not isinstance(data.get("articleList"), list) or "isMoreData" not in data:
-                log.warning("단지 %s %d쪽 응답이 비정상", complex_no, page)
-                return out, False
-            out.extend(data["articleList"])
+            if not isinstance(data, dict) or not isinstance(data.get("articleList"), list):
+                keys = ",".join(sorted(data)[:5]) if isinstance(data, dict) else "빈 응답"
+                self.problem = f"매물 목록이 없는 응답(HTTP {self.last_status}, {keys})"
+                log.warning("단지 %s %d쪽: %s", complex_no, page, self.problem)
+                return out, False, None
+            items = data["articleList"]
+            out.extend(items)
+            if "isMoreData" not in data:
+                self.problem = "다음 쪽 여부가 없는 응답"
+                return out, False, None
             if not data["isMoreData"]:
-                return out, True
-            if not data["articleList"]:
-                return out, False
+                return out, True, None
+            if not items:
+                self.problem = "중간에 빈 쪽"
+                return out, False, None
+            new = [parse_price(a.get("dealOrWarrantPrc")) for a in items]
+            prices += new
+            # 정말 싼 순서로 왔을 때만 멈춘다
+            if stop_price and None not in prices and prices == sorted(prices) and new[0] > stop_price:
+                return out, True, prices[-1]
             page += 1
-        return out, False
+        return out, False, None
 
 
 def article_url(article_no: str, complex_no: str | None = None) -> str:

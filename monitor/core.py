@@ -113,8 +113,9 @@ def _mass_missing(db, complex_no, missing: int, active: int) -> bool:
     return n < 4
 
 
-def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg, complete=True) -> dict:
-    """한 단지의 이번 조회 결과를 반영. complete=False(끝까지 못 받음)면 '내려감' 판정은 하지 않는다."""
+def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg, complete=True, upto=None) -> dict:
+    """한 단지의 이번 조회 결과를 반영. complete=False(끝까지 못 받음)면 '내려감' 판정은 하지 않는다.
+    upto 가 있으면 그 가격 미만만 조회한 것이므로, 더 비싼 매물은 안 보여도 그대로 둔다."""
     ts = now()
     baseline = db.one("SELECT 1 FROM listings WHERE complex_no=? LIMIT 1", (complex_no,)) is None
     seen = set()
@@ -161,6 +162,8 @@ def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg, complete
     # 이번 조회에 없는 매물: 네이버 목록이 조회 중 순서가 바뀌어 잠깐 빠지는 경우가 있어서
     # 2번 연속 안 보일 때만 '내려감(거래완료 추정 또는 철회)'으로 처리
     active = db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,))
+    if upto is not None:
+        active = [r for r in active if r["price"] is not None and r["price"] < upto]
     missing = [r for r in active if r["article_no"] not in seen]
     if not complete or _mass_missing(db, complex_no, len(missing), len(active)):
         if missing:

@@ -15,7 +15,7 @@ import os
 import random
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import yaml
 
@@ -127,6 +127,12 @@ def cmd_setup(db, cfg):
         print(f"  {c['gu']} {c['dong']:<6} {c['name']} ({c['households']}세대) #{c['complex_no']}")
 
 
+def poll_interval(cfg, streak: int) -> int:
+    """매물 조회 간격(분). 막히면 2배씩 늘려 최대 12시간"""
+    base = cfg["schedule"]["listing_interval_min"]
+    return min(base * 2 ** min(streak, 10), max(base, 720))
+
+
 def cmd_poll(db, cfg):
     from monitor.naver import NaverBlocked
     tg = core.target_complexes(db, cfg)
@@ -134,28 +140,52 @@ def cmd_poll(db, cfg):
         sys.exit("단지 목록이 없습니다. 먼저 `python run.py setup` 을 실행하세요.")
     tot = {"new": 0, "drop": 0, "gone": 0, "fail": 0, "ok": 0, "held": 0, "partial": 0}
     nv = naver_client(cfg)
-    for c in tg:
+    day_ago = (datetime.now() - timedelta(hours=20)).isoformat(timespec="seconds")
+    full_left = -(-len(tg) // 6)  # 전체 가격대 조회는 하루에 걸쳐 나눠서
+    in_row = 0
+    # 오래 못 본 단지부터 (중간에 막혀도 매번 같은 단지만 보지 않도록)
+    for c in sorted(tg, key=lambda c: db.get_kv(f"polled_{c['complex_no']}", "")):
+        no = c["complex_no"]
+        first = db.one("SELECT 1 FROM listings WHERE complex_no=? LIMIT 1", (no,)) is None
+        full = first or (full_left > 0 and db.get_kv(f"full_{no}", "") < day_ago)
         try:
-            arts, complete = nv.articles(c["complex_no"], cfg["naver"]["max_pages_per_complex"])
+            arts, complete, upto = nv.articles(no, cfg["naver"]["max_pages_per_complex"],
+                                               stop_price=None if full else cfg["target"]["max_price"])
         except NaverBlocked as e:
             log.warning("%s 조회 실패: %s", c["name"], e)
+            arts, complete, upto = [], False, None
+        if not arts and not complete:
             tot["fail"] += 1
-            if tot["fail"] >= 5 and tot["ok"] == 0:  # 처음부터 계속 막히면 이번 회차는 포기
+            in_row += 1
+            if in_row >= 3:  # 계속 막히는데 더 두드리면 차단만 길어지므로 이번 회차는 그만
                 break
             continue
-        tot["ok" if complete or arts else "fail"] += 1
+        in_row = 0
+        tot["ok"] += 1
         tot["partial"] += not complete
-        s = core.ingest_listings(db, c["complex_no"], arts, cfg, complete=complete)
+        s = core.ingest_listings(db, no, arts, cfg, complete=complete, upto=upto)
         for k in s:
             tot[k] += s[k]
-    if tot["ok"] == 0:
-        streak = int(db.get_kv("naver_fail_streak", 0) or 0) + 1
+        stamp = datetime.now().isoformat(timespec="seconds")
+        db.set_kv(f"polled_{no}", stamp)
+        if full:
+            full_left -= 1
+            if complete:
+                db.set_kv(f"full_{no}", stamp)
+    streak = int(db.get_kv("naver_fail_streak", 0) or 0)
+    if tot["ok"] == 0 or in_row >= 3:
+        streak += 1
         db.set_kv("naver_fail_streak", streak)
-        if streak in (2, 24):
-            notify.send_telegram("⚠️ 네이버 매물 조회가 연속으로 막히고 있어요. 지금 서버의 IP를 네이버가 차단한 것 같습니다.\n"
-                                 "실거래 알림은 계속 옵니다. 매물 조회는 README의 '한국 서버로 옮기기'를 참고하세요.")
+        db.set_kv("naver_problem", nv.problem or "알 수 없음")
+        if streak == 1:
+            notify.send_telegram(f"⏸️ 네이버가 매물 조회를 받아주지 않아 잠시 쉬어요. 이유: {nv.problem or '알 수 없음'}\n"
+                                 f"약 {poll_interval(cfg, streak) // 60}시간 뒤 다시 해보고, 계속 막히면 간격을 더 늘려요. "
+                                 "풀리면 알려드릴게요. 따로 하실 일은 없어요.")
     else:
+        if streak:
+            notify.send_telegram("▶️ 네이버 매물 조회가 다시 돼요.")
         db.set_kv("naver_fail_streak", 0)
+    if tot["ok"]:
         db.set_kv("last_poll_ok", datetime.now().isoformat(timespec="seconds"))
     fixed, sent = core.recheck_gone(db)
     if fixed >= 3:
@@ -330,7 +360,7 @@ def cmd_cycle(db, cfg):
             db.set_kv("last_report_date", today)
         worked = True
     if core.target_complexes(db, cfg) and not in_quiet(cfg) and not _just_before_report(cfg) \
-            and _due(db, "last_poll_try", sch["listing_interval_min"]):
+            and _due(db, "last_poll_try", poll_interval(cfg, int(db.get_kv("naver_fail_streak", 0) or 0))):
         stamp("last_poll_try")
         cmd_poll(db, cfg)
         worked = True
@@ -438,7 +468,8 @@ def handle_commands(db, cfg) -> bool:
                 f"마지막 실거래 조회 {db.get_kv('last_trades_ok') or '-'}\n"
                 f"국토부 키 {'있음' if (os.environ.get('MOLIT_SERVICE_KEY') or db.get_kv('molit_key')) else '없음 (/key 로 등록)'}\n"
                 f"최고 실거래가 준비 {sum(1 for g in all_gus(cfg) if db.get_kv(f'peak_ready_{g}'))}/{len(all_gus(cfg))}개 구\n"
-                f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회\n"
+                f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회"
+                + (f" ({db.get_kv('naver_problem')})" if int(db.get_kv('naver_fail_streak', 0) or 0) else "") + "\n"
                 f"웹 대시보드: {'GitHub 토큰 없음' if not os.environ.get('GITHUB_TOKEN') else '마지막 게시 ' + (db.get_kv('last_publish') or '아직 없음')}")
         elif cmd == "/report":
             notify.send_telegram(notify.daily_report(db, cfg))
