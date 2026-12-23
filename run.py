@@ -199,6 +199,41 @@ def cmd_trades(db, cfg, months=3):
     dashboard.build(db, cfg)
 
 
+def backfill_peaks(db, cfg, max_calls=60) -> bool:
+    """최고 실거래가 계산용 과거 실거래를 조금씩 조용히 모은다. 구별로 다 모이면 peak_ready_구 표시."""
+    from monitor import molit
+    key = os.environ.get("MOLIT_SERVICE_KEY") or db.get_kv("molit_key")
+    if not key or db.get_kv("last_trades_ok") is None:  # 키가 실제로 동작하는 게 확인된 뒤에만
+        return False
+    gus = {g: c for g, c in all_gus(cfg).items() if db.get_kv(f"peak_ready_{g}") is None}
+    if not gus:
+        return False
+    since = int(cfg["urgent"].get("peak_since_year", 2019))
+    today = date.today()
+    # 최근 3개월은 평소 실거래 조회가 맡는다 (여기서 넣으면 새 거래 알림이 빠질 수 있음)
+    months = [m for m in _recent_months((today.year - since) * 12 + today.month)][3:]
+    matcher = core.ComplexMatcher(db, cfg.get("trade_name_overrides"))
+    calls = 0
+    for gu, codes in gus.items():
+        pos = int(db.get_kv(f"peak_pos_{gu}", 0) or 0)
+        todo = months[pos:pos + max_calls - calls]
+        rows = []
+        for ym in todo:
+            rows += molit.fetch_month(key, codes["lawd"], ym)
+        core.ingest_trades(db, rows, gu, cfg, matcher, baseline=True)
+        calls += len(todo)
+        pos += len(todo)
+        db.set_kv(f"peak_pos_{gu}", pos)
+        if pos >= len(months):
+            db.set_kv(f"peak_ready_{gu}", "1")
+            log.info("%s 최고 실거래가 준비 완료", gu)
+        if calls >= max_calls:
+            break
+    if all(db.get_kv(f"peak_ready_{g}") for g in all_gus(cfg)):
+        notify.send_telegram(f"📈 {since}년 이후 실거래를 모두 모았어요. 이제 매물마다 최고 실거래가 대비 얼마나 낮은지 표시돼요.")
+    return True
+
+
 def cmd_report(db, cfg):
     notify.send_telegram(notify.daily_report(db, cfg))
     path = dashboard.build(db, cfg)
@@ -304,6 +339,10 @@ def cmd_cycle(db, cfg):
                                  "키를 방금 받았다면 승인 반영까지 1시간쯤 걸릴 수 있어요. 6시간 뒤 다시 시도하고, "
                                  "/now 를 보내면 다음 실행 때 바로 다시 시도해요.")
         worked = True
+    try:
+        worked = backfill_peaks(db, cfg) or worked
+    except Exception as e:  # 다음 회차에 이어서 다시 시도
+        log.warning("과거 실거래 수집 실패: %s", e)
     out = os.environ.get("SITE_DIR")
     path = dashboard.build(db, cfg, os.path.join(out, "index.html") if out else None)
     log.info("대시보드: %s", path)
@@ -392,6 +431,7 @@ def handle_commands(db, cfg) -> bool:
                 f"마지막 매물 조회 {db.get_kv('last_poll_ok') or '-'}\n"
                 f"마지막 실거래 조회 {db.get_kv('last_trades_ok') or '-'}\n"
                 f"국토부 키 {'있음' if (os.environ.get('MOLIT_SERVICE_KEY') or db.get_kv('molit_key')) else '없음 (/key 로 등록)'}\n"
+                f"최고 실거래가 준비 {sum(1 for g in all_gus(cfg) if db.get_kv(f'peak_ready_{g}'))}/{len(all_gus(cfg))}개 구\n"
                 f"네이버 연속 실패 {db.get_kv('naver_fail_streak') or 0}회\n"
                 f"웹 대시보드: {'GitHub 토큰 없음' if not os.environ.get('GITHUB_TOKEN') else '마지막 게시 ' + (db.get_kv('last_publish') or '아직 없음')}")
         elif cmd == "/report":

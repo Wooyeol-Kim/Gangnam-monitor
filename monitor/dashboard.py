@@ -27,7 +27,7 @@ main{padding:10px 12px 40px}.card{background:var(--card);border:1px solid var(--
 .t{font-weight:600}.p{font-size:17px;font-weight:700}.r{color:var(--acc);font-size:13px}.m{color:var(--mut);font-size:13px}
 .row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}a{color:inherit}
 .tag{display:inline-block;font-size:12px;padding:1px 6px;border-radius:6px;background:var(--line);margin-right:4px}
-.filters{display:flex;gap:6px;margin:6px 0}.hl{display:inline-block;margin:3px 0;padding:2px 8px;border-radius:6px;background:#fff3bf;color:#8a5a00;font-weight:700;font-size:13px}
+.filters{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap}.pk{display:inline-block;margin:3px 0;padding:2px 8px;border-radius:6px;font-size:13px;background:var(--line)}.pk.d1{background:#ffe3e3;color:#c92a2a;font-weight:700}.pk.d2{background:#c92a2a;color:#fff;font-weight:700}.hl{display:inline-block;margin:3px 0;padding:2px 8px;border-radius:6px;background:#fff3bf;color:#8a5a00;font-weight:700;font-size:13px}
 #lock{padding:40px 20px;text-align:center}#lock input{font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--line);width:80%;max-width:280px}
 #lock button{margin-top:10px;font-size:16px;padding:10px 24px;border-radius:10px;border:0;background:var(--fg);color:var(--bg)}
 </style></head><body>
@@ -36,30 +36,34 @@ main{padding:10px 12px 40px}.card{background:var(--card);border:1px solid var(--
 <button data-t="listings">전체 매물</button><button data-t="loan">대출·근저당</button><button data-t="trades">실거래</button></nav></header>
 <div id="lock" hidden><p>비밀번호를 입력하세요</p><input id="pw" type="password" autocomplete="current-password"><br><button id="go">열기</button><p id="err" class="m"></p></div>
 <main hidden><div class="filters"><select id="gu"><option value="">전체 구</option><option>강남구</option><option>서초구</option><option>송파구</option><option>강동구</option></select>
-<select id="area"><option value="">전체 평형</option><option value="0-50">~50㎡</option><option value="50-65">59㎡대</option><option value="65-80">74㎡대</option><option value="80-86">84㎡대</option></select></div>
+<select id="area"><option value="">전체 평형</option><option value="0-50">~50㎡</option><option value="50-65">59㎡대</option><option value="65-80">74㎡대</option><option value="80-86">84㎡대</option></select>
+<select id="sort"><option value="">기본 순서</option><option value="pk">최고가 대비 낙폭순</option></select></div>
 <div id="st" class="m"></div><div id="list"></div></main>
 <script>
 let D=null,tab="urgent";
 const fp=m=>{if(m==null)return"-";const e=Math.floor(m/10000),r=m%10000;return e?(r?`${e}억 ${r.toLocaleString()}`:`${e}억`):r.toLocaleString()};
 const ok=x=>{const g=document.getElementById("gu").value,a=document.getElementById("area").value;
  if(g&&x.gu!==g)return false;if(a){const[lo,hi]=a.split("-").map(Number);if(!(x.area>=lo&&x.area<hi))return false}return true};
+const PK=x=>{if(!x.pk)return"";const[p,m,d]=x.pk,w=`(${fp(m)}, ${d.slice(2,4)}.${d.slice(5,7)})`;
+ return p>=0?`<div><span class="pk">최고 실거래가 이상 ${w}</span></div>`:`<div><span class="pk ${p<=-20?"d2":p<=-10?"d1":""}">최고 실거래가 대비 ▼${Math.abs(p).toFixed(1)}% ${w}</span></div>`};
+const S=a=>document.getElementById("sort").value==="pk"?[...a].sort((x,y)=>(x.pk?x.pk[0]:999)-(y.pk?y.pk[0]:999)):a;
 const L=x=>`<div class="card"><div class="row"><span class="t">${x.name}</span><span class="p">${fp(x.price)}</span></div>
 <div class="m">${x.gu} ${x.dong} · 전용 ${x.area.toFixed(1)}㎡ · ${x.floor||"-"}층 · ${x.dir||""}</div>
-${x.urgent?`<div class="r">🔥 ${x.urgent}</div>`:""}${x.hl?`<div class="hl">⚠️ ${x.hl} 언급</div>`:""}${x.first&&x.first!==x.price?`<div class="m">최초호가 ${fp(x.first)}</div>`:""}
+${PK(x)}${x.urgent?`<div class="r">🔥 ${x.urgent}</div>`:""}${x.hl?`<div class="hl">⚠️ ${x.hl} 언급</div>`:""}${x.first&&x.first!==x.price?`<div class="m">최초호가 ${fp(x.first)}</div>`:""}
 <div class="m">${x.desc||""}</div><div class="m">등록 ${x.since} · <a href="${x.url}">네이버</a></div></div>`;
 const E=x=>`<div class="card"><div class="row"><span class="t"><span class="tag">${x.label}</span>${x.name}</span><span class="m">${x.ts}</span></div>
 <div>${x.text}</div></div>`;
 const T=x=>`<div class="card"><div class="row"><span class="t">${x.name}</span><span class="p">${fp(x.price)}</span></div>
 <div class="m">${x.gu} ${x.dong} · 전용 ${x.area.toFixed(1)}㎡ · ${x.floor}층 · 계약 ${x.date}${x.cancel?" · <b>해제</b>":""}</div></div>`;
 function draw(){const el=document.getElementById("list");let h="";
- if(tab==="urgent")h=D.listings.filter(x=>x.urgent&&ok(x)).map(L).join("")||"<p class=m>현재 급매 후보 없음</p>";
- if(tab==="listings")h=D.listings.filter(ok).map(L).join("");
- if(tab==="loan")h=D.listings.filter(x=>x.hl&&ok(x)).map(L).join("")||"<p class=m>해당 매물 없음</p>";
+ if(tab==="urgent")h=S(D.listings.filter(x=>x.urgent&&ok(x))).map(L).join("")||"<p class=m>현재 급매 후보 없음</p>";
+ if(tab==="listings")h=S(D.listings.filter(ok)).map(L).join("");
+ if(tab==="loan")h=S(D.listings.filter(x=>x.hl&&ok(x))).map(L).join("")||"<p class=m>해당 매물 없음</p>";
  if(tab==="events")h=D.events.filter(ok).map(E).join("")||"<p class=m>최근 변동 없음</p>";
  if(tab==="trades")h=D.trades.filter(ok).map(T).join("");el.innerHTML=h}
 document.getElementById("tabs").onclick=e=>{if(!e.target.dataset.t)return;tab=e.target.dataset.t;
  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b===e.target));draw()};
-document.getElementById("gu").onchange=draw;document.getElementById("area").onchange=draw;
+document.getElementById("gu").onchange=draw;document.getElementById("area").onchange=draw;document.getElementById("sort").onchange=draw;
 function show(d){D=d;const s=d.status||{};
  document.getElementById("st").innerHTML=`매물 확인 ${s.poll?s.poll.slice(5,16).replace("T"," "):"-"} · 실거래 확인 ${s.trades?s.trades.slice(5,16).replace("T"," "):"-"}`+
  (s.fail?` · <b style="color:var(--acc)">네이버 조회 실패 ${s.fail}회 연속</b>`:"");document.getElementById("lock").hidden=true;document.querySelector("main").hidden=false;draw()}
@@ -97,8 +101,11 @@ def build(db: DB, cfg, path: str | None = None, password: str | None = None) -> 
     from .notify import format_event
     import re
 
+    from .core import peak_prices, vs_peak
     t = cfg["target"]
+    peaks = peak_prices(db)
     listings = [{
+        "pk": vs_peak(peaks, r["complex_no"], r["area_excl"], r["price"]),
         "name": html.escape(r["name"] or ""), "gu": r["gu"], "dong": r["dong"], "area": r["area_excl"] or 0, "floor": r["floor"],
         "dir": r["direction"], "price": r["price"], "first": r["first_price"], "urgent": r["urgent_reason"],
         "desc": html.escape((r["description"] or "")[:80]),

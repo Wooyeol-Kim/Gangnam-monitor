@@ -203,31 +203,65 @@ def evaluate_urgent(db: DB, complex_no: str, cfg, emit=True):
 
 
 # ---------------- 실거래 ----------------
+def _digits(name: str) -> str:
+    return "".join(ch if ch.isdigit() else " " for ch in name).split()
+
+
 class ComplexMatcher:
-    """국토부 단지명(aptNm)+법정동 -> 네이버 complexNo"""
+    """국토부 단지명(aptNm)+법정동(+건축년도) -> 네이버 complexNo
+
+    엉뚱한 단지의 거래가 섞이면 최고가가 틀어지므로, 건축년도가 다르거나 차수(숫자)가 다르면 연결하지 않는다."""
 
     def __init__(self, db: DB, overrides: dict | None = None):
         self.overrides = {normalize_name(k): str(v) for k, v in (overrides or {}).items()}
         self.by_dong: dict[str, list] = {}
-        for c in db.q("SELECT complex_no, name, dong FROM complexes"):
-            self.by_dong.setdefault(c["dong"] or "", []).append((normalize_name(c["name"]), c["complex_no"]))
+        for c in db.q("SELECT complex_no, name, dong, approve_ymd FROM complexes"):
+            y = (c["approve_ymd"] or "")[:4]
+            self.by_dong.setdefault(c["dong"] or "", []).append(
+                (normalize_name(c["name"]), c["complex_no"], int(y) if y.isdigit() else None))
 
-    def match(self, apt_name: str, dong: str) -> str | None:
+    def match(self, apt_name: str, dong: str, build_year=None) -> str | None:
         n = normalize_name(apt_name)
         if n in self.overrides:
             return self.overrides[n]
+        by = int(build_year) if str(build_year or "").isdigit() else None
         cands = self.by_dong.get(dong or "", [])
-        for name, no in cands:
-            if name == n:
+
+        def near(y, gap):
+            return y is None or by is None or abs(y - by) <= gap
+
+        for name, no, y in cands:
+            if name == n and near(y, 2):
                 return no
-        for name, no in cands:  # 한쪽이 다른 쪽을 포함 (예: '래미안대치팰리스1단지' vs '래미안대치팰리스')
-            if n and name and (n in name or name in n):
+        cands = [c for c in cands if near(c[2], 1)]
+        nd = _digits(n)
+        for name, no, _ in cands:  # 한쪽이 다른 쪽을 포함 (예: '래미안대치팰리스1단지' vs '래미안대치팰리스')
+            d = _digits(name)
+            if n and name and (n in name or name in n) and (not nd or not d or nd == d):
                 return no
-        names = [c[0] for c in cands]
-        best = difflib.get_close_matches(n, names, n=1, cutoff=0.6)
-        if best:
-            return dict(cands)[best[0]]
+        same = {c[0]: c[1] for c in cands if _digits(c[0]) == nd}
+        best = difflib.get_close_matches(n, list(same), n=1, cutoff=0.6)
+        return same[best[0]] if best else None
+
+
+def peak_prices(db: DB) -> dict:
+    """(단지, 평형) -> (최고 실거래가, 계약일). 해제된 거래 제외. 과거 실거래를 다 모은 구만 돌려준다."""
+    ready = {r["k"][len("peak_ready_"):] for r in db.q("SELECT k FROM kv WHERE substr(k,1,11)='peak_ready_'")}
+    out = {}
+    for r in db.q("""SELECT t.complex_no, CAST(t.area_excl AS INT) g, MAX(t.price) p, t.deal_date d, c.gu
+                     FROM trades t JOIN complexes c USING(complex_no) WHERE t.cancelled=0
+                     GROUP BY t.complex_no, g"""):
+        if r["gu"] in ready:
+            out[(r["complex_no"], r["g"])] = (r["p"], r["d"])
+    return out
+
+
+def vs_peak(peaks: dict, complex_no, area, price):
+    """최고 실거래가 대비 등락률. (-15.2, 200000, '2021-10-05') 또는 None"""
+    pk = peaks.get((complex_no, area_group(area)))
+    if not pk or not pk[0] or not price:
         return None
+    return round((price / pk[0] - 1) * 100, 1), pk[0], pk[1]
 
 
 def ingest_trades(db: DB, rows: list[dict], gu: str, cfg, matcher: ComplexMatcher, baseline=False) -> dict:
@@ -235,14 +269,19 @@ def ingest_trades(db: DB, rows: list[dict], gu: str, cfg, matcher: ComplexMatche
     targets = {r["complex_no"] for r in target_complexes(db, cfg)}
     stats = {"new": 0, "cancel": 0, "unmatched": 0}
     for t in rows:
-        cno = matcher.match(t["apt_name"], t["dong"])
+        cno = matcher.match(t["apt_name"], t["dong"], t.get("build_year"))
+        key = f"{t['apt_seq'] or t['apt_name']}|{t['deal_date']}|{t['area_excl']}|{t['floor']}|{t['price']}"
+        old = db.one("SELECT * FROM trades WHERE trade_key=?", (key,))
+        if old is not None and old["complex_no"] != cno:  # 예전에 엉뚱한 단지로 연결된 거래 바로잡기
+            if cno is None:
+                db.x("DELETE FROM trades WHERE trade_key=?", (key,))
+            else:
+                db.x("UPDATE trades SET complex_no=? WHERE trade_key=?", (cno, key))
         if cno is None:
             stats["unmatched"] += 1
             continue
         if cno not in targets or t["area_excl"] > cfg["target"]["max_area_excl"]:
             continue
-        key = f"{t['apt_seq'] or t['apt_name']}|{t['deal_date']}|{t['area_excl']}|{t['floor']}|{t['price']}"
-        old = db.one("SELECT * FROM trades WHERE trade_key=?", (key,))
         if old is None:
             db.x(
                 """INSERT INTO trades (trade_key,complex_no,apt_name,apt_seq,gu,dong,area_excl,floor,price,deal_date,

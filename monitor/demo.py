@@ -36,7 +36,8 @@ def run_demo(cfg):
     d = lambda k: (date.today() - timedelta(days=k)).isoformat()
     base = [{"apt_name": "예시단지A", "apt_seq": "S1", "dong": "가락동", "area_excl": 59.9, "floor": "8",
              "price": p, "deal_date": d(k), "cancelled": 0, "cancel_date": None, "dealing_type": "중개거래"}
-            for p, k in ((178000, 40), (176000, 70), (180000, 100))]
+            for p, k in ((178000, 40), (176000, 70), (180000, 100), (208000, 1800))]
+    db.set_kv("peak_ready_송파구", "1")
     core.ingest_trades(db, base, "송파구", cfg, m, baseline=True)
 
     # 2회차: 변화 발생

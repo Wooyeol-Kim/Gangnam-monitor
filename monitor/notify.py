@@ -131,12 +131,27 @@ def short_reason(reason) -> str:
     return re.sub(r"키워드:(\S+)", lambda m: "'" + m.group(1) + "'", r)
 
 
+def peak_text(v) -> str:
+    """최고 실거래가 대비 표시. 10% 이상 낮으면 🔻 굵게, 20% 이상이면 🔻🔻"""
+    if not v:
+        return ""
+    pct, peak, d = v
+    when = f"{d[2:4]}.{d[5:7]}"
+    if pct >= 0:
+        return f"최고 실거래가 이상 <i>({sp(peak)}, {when})</i>"
+    body = f"최고가比 {pct:.1f}%"
+    if pct <= -10:
+        body = f"{'🔻🔻' if pct <= -20 else '🔻'} <b>{body}</b>"
+    return f"{body} <i>({sp(peak)}, {when})</i>"
+
+
 RANK = {"urgent": 0, "price_drop": 1, "trade": 2, "cancel": 3, "gone": 4}
 
 
 def build_digest(db: DB, events) -> str:
     """즉시 알림을 단지별로 묶고, 같은 매물(같은 집)의 여러 소식은 한 줄로 합친다."""
-    from .core import unit_key
+    from .core import peak_prices, unit_key
+    peaks = peak_prices(db)
     items = {}   # key -> dict
     for e in events:
         p = json.loads(e["payload"])
@@ -164,11 +179,12 @@ def build_digest(db: DB, events) -> str:
         out.append(f"🏢 <b>{html.escape(r['name'] if r else cno)}</b>  <i>{r['gu'] if r else ''} {r['dong'] if r else ''}</i>")
         for it in sorted(its, key=lambda i: (i["rank"], (i["p"].get("urgent") or i["p"].get("price_drop") or
                                                         next(iter(i["p"].values()))).get("price") or 0)):
-            out.append(_digest_line(db, it))
+            out.append(_digest_line(db, it, peaks))
     return "\n".join(out)
 
 
-def _digest_line(db: DB, it) -> str:
+def _digest_line(db: DB, it, peaks) -> str:
+    from .core import vs_peak
     t, P = it["types"], it["p"]
     any_p = next(iter(P.values()))
     area = f"{area_group(any_p.get('area'))}㎡" if any_p.get("area") else ""
@@ -198,6 +214,9 @@ def _digest_line(db: DB, it) -> str:
         line += f" <i>({sp(d['old'])}에서 ▼{sd(d['old'] - d['new'])})</i>"
     if "urgent" in t:
         line += f"  {html.escape(short_reason(P['urgent']['reason']), quote=False)}"
+    pk = peak_text(vs_peak(peaks, it["cno"], p.get("area"), price))
+    if pk:
+        line += f"\n     {pk}"
     line += _hl_line_short(db, it["ref"])
     return line
 
@@ -267,6 +286,8 @@ def daily_report(db: DB, cfg) -> str:
     urg.sort(key=lambda r: _discount(r["urgent_reason"]), reverse=True)
     urg = urg[:15]
     if urg:
+        from .core import peak_prices, vs_peak
+        peaks = peak_prices(db)
         lines += ["", "🔥 <b>현재 급매 후보</b> <i>(할인 큰 순)</i>"]
         by_c = {}
         for r in urg:
@@ -279,6 +300,9 @@ def daily_report(db: DB, cfg) -> str:
                 lines.append(f"   {area_group(r['area_excl'])}㎡ {fl(r['floor'])} "
                              f"<a href=\"{url}\"><b>{sp(r['price'])}</b></a>  {html.escape(short_reason(r['urgent_reason']), quote=False)}"
                              + (f" ⚠️<b>{'/'.join(hl)}</b>" if hl else ""))
+                pk = peak_text(vs_peak(peaks, r["complex_no"], r["area_excl"], r["price"]))
+                if pk:
+                    lines.append(f"      {pk}")
     tr = db.q("""SELECT t.*, c.name FROM trades t JOIN complexes c USING(complex_no)
                  WHERE t.cancelled=0 AND t.trade_key IN (SELECT ref FROM events WHERE type='trade' AND ts>=?)
                  ORDER BY t.deal_date DESC LIMIT 15""", (since,))
