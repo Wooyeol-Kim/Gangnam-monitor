@@ -126,7 +126,9 @@ def build(db: DB, cfg, path: str | None = None, password: str | None = None) -> 
         "name": html.escape(r["name"] or ""), "gu": r["gu"], "dong": r["dong"], "area": r["area_excl"], "floor": r["floor"],
         "price": r["price"], "date": r["deal_date"], "cancel": r["cancelled"],
     } for r in db.q("""SELECT t.*, c.name FROM trades t JOIN complexes c USING(complex_no)
-                      ORDER BY t.deal_date DESC LIMIT 300""")]
+                      WHERE t.area_excl BETWEEN ? AND ? AND t.price<=?
+                      ORDER BY t.deal_date DESC LIMIT 300""",
+                   (t.get("min_area_excl", 0), t["max_area_excl"], t["max_price"]))]
     status = {"poll": db.get_kv("last_poll_ok"), "trades": db.get_kv("last_trades_ok"),
               "fail": int(db.get_kv("naver_fail_streak", 0) or 0)}
     data = json.dumps({"listings": listings, "events": events, "trades": trades, "status": status},

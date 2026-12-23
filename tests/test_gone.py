@@ -132,3 +132,33 @@ def test_stops_hammering_backs_off_and_recovers(monkeypatch, tmp_path):
     assert not set(nv2.calls[:6]) & done
     assert db.get_kv("naver_fail_streak") == "0" and "다시 돼요" in sent[-1]
     assert [run.poll_interval(CFG, n) for n in range(5)] == [120, 240, 480, 720, 720]
+
+
+def test_repair_restores_once_and_drops_out_of_scope_trades():
+    db = _db()
+    core.ingest_listings(db, "1", [a("x"), a("y", "16억", "7/20")], CFG)
+    db.x("UPDATE listings SET status='gone', gone_at='2026-12-23T18:35:00'")
+    db.x("INSERT INTO events (ts,type,complex_no,ref,payload) VALUES ('2026-12-23T18:35:00','gone','1','x','{}')")
+    db.add_event("trade", "1", "t1", {"price": 465000, "area": 80.0})
+    db.add_event("trade", "1", "t2", {"price": 117000, "area": 28.0})
+    db.add_event("trade", "1", "t3", {"price": 190000, "area": 59.0})
+    assert core.repair_false_gone(db, CFG) == 2
+    assert _types(db) == ["gone_false", "trade"]
+    assert db.one("SELECT COUNT(*) n FROM listings WHERE status='active'")["n"] == 2
+    db.x("UPDATE listings SET status='gone', gone_at='2026-12-25T18:35:00'")
+    assert core.repair_false_gone(db, CFG) == 0
+
+
+def test_report_warns_when_listings_are_stale():
+    db = _db()
+    db.set_kv("last_poll_ok", "2026-12-20T17:35:00")
+    assert "12/20 17:35 이전 기준" in notify.daily_report(db, CFG)
+
+
+def test_trade_alerts_follow_area_and_price_limits():
+    db = _db()
+    t = lambda p, ar: {"apt_name": "A", "apt_seq": "A", "dong": "가락동", "area_excl": ar, "floor": "3", "price": p,
+                       "deal_date": "2026-12-20", "cancelled": 0, "cancel_date": None, "dealing_type": None}
+    core.ingest_trades(db, [t(190000, 59.9), t(315000, 84.9), t(117000, 28.0)], "송파구", CFG, core.ComplexMatcher(db))
+    assert _types(db) == ["trade"]
+    assert db.one("SELECT COUNT(*) n FROM trades")["n"] == 3   # 최고가 계산용으로는 모두 저장

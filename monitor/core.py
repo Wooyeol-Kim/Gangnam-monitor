@@ -102,6 +102,24 @@ def recheck_gone(db: DB, hours=24) -> tuple[int, int]:
     return fixed, sent
 
 
+def repair_false_gone(db: DB, cfg, since="2026-12-23T00:00:00") -> int:
+    """2026-12-23 네이버가 빈 목록을 준 것을 '내려감'으로 잘못 처리한 것을 한 번만 되돌린다.
+
+    되돌린 매물 중 정말 내려간 것은 조회가 다시 되면 정상 절차(2번 연속 확인)로 다시 판정된다. 되돌린 수를 돌려준다."""
+    if db.get_kv("repair_gone_1223"):
+        return 0
+    n = db.x("UPDATE listings SET status='active', gone_at=NULL, miss_count=0 WHERE status='gone' AND gone_at>=?",
+             (since,)).rowcount
+    db.x("UPDATE events SET type='gone_false' WHERE type='gone' AND ts>=?", (since,))
+    db.x("DELETE FROM snapshots WHERE snap_date>=?", (since[:10],))
+    for e in db.q("SELECT id, payload FROM events WHERE type IN ('trade','cancel')"):
+        p = json.loads(e["payload"])
+        if not _in_scope(p.get("price"), p.get("area"), cfg):
+            db.x("DELETE FROM events WHERE id=?", (e["id"],))
+    db.set_kv("repair_gone_1223", now())
+    return n
+
+
 def _mass_missing(db, complex_no, missing: int, active: int) -> bool:
     """한 단지 매물이 한꺼번에 많이 안 보이면 조회 이상을 의심해 판정을 미룬다. 4번 연속이면 실제 변화로 인정."""
     k = f"mass_miss_{complex_no}"
@@ -342,7 +360,7 @@ def ingest_trades(db: DB, rows: list[dict], gu: str, cfg, matcher: ComplexMatche
                 (key, cno, t["apt_name"], t["apt_seq"], gu, t["dong"], t["area_excl"], t["floor"], t["price"],
                  t["deal_date"], t["cancelled"], t["cancel_date"], t["dealing_type"], ts),
             )
-            if not baseline and not t["cancelled"]:
+            if not baseline and not t["cancelled"] and _in_scope(t["price"], t["area_excl"], cfg):
                 stats["new"] += 1
                 prev = _prev_trade(db, cno, t, key)
                 db.add_event("trade", cno, key, {
@@ -352,7 +370,7 @@ def ingest_trades(db: DB, rows: list[dict], gu: str, cfg, matcher: ComplexMatche
                 })
         elif t["cancelled"] and not old["cancelled"]:
             db.x("UPDATE trades SET cancelled=1, cancel_date=? WHERE trade_key=?", (t["cancel_date"], key))
-            if not baseline:
+            if not baseline and _in_scope(t["price"], t["area_excl"], cfg):
                 stats["cancel"] += 1
                 db.add_event("cancel", cno, key, {"price": t["price"], "area": t["area_excl"],
                                                   "floor": t["floor"], "deal_date": t["deal_date"]})

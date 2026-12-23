@@ -191,7 +191,8 @@ def cmd_poll(db, cfg):
     if fixed >= 3:
         notify.send_telegram(f"🔁 <b>정정</b> 최근 24시간 '내려감'으로 알린 {sent}건 중 {fixed}건은 아직 네이버에 올라와 있어요.")
     db.set_kv("last_poll_stats", f"단지 {tot['ok']}/{len(tg)} · 일부만 받음 {tot['partial']} · 내려감 {tot['gone']} · 판정 보류 {tot['held']}")
-    core.take_snapshot(db, cfg)
+    if tot["ok"]:  # 조회를 못 한 날의 숫자를 매물동향에 남기지 않음
+        core.take_snapshot(db, cfg)
     n = notify.flush_instant(db, cfg)
     dashboard.build(db, cfg)
     log.info("매물 조회 끝: %s, 알림 %d건", tot, n)
@@ -325,6 +326,11 @@ def cmd_cycle(db, cfg):
     sch = cfg["schedule"]
     stamp = lambda k: db.set_kv(k, datetime.now().isoformat(timespec="seconds"))
     worked = handle_commands(db, cfg)
+    fixed = core.repair_false_gone(db, cfg)
+    if fixed:
+        worked = True
+        notify.send_telegram("🔁 <b>정정</b> 12/23에 알린 '내려감'은 네이버가 빈 목록을 준 것을 잘못 판단한 거라 모두 취소했어요. "
+                             "거래완료로 보지 마세요. 정말 내려간 매물은 조회가 다시 되면 확인해서 알려드려요.")
     core.apply_exclusions(db, cfg)
     if not core.target_complexes(db, cfg) or _due(db, "last_setup", 60 * 24 * 30):
         try:

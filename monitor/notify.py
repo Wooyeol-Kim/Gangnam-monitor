@@ -3,7 +3,7 @@ import html
 import json
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import requests
 
@@ -271,6 +271,11 @@ def daily_report(db: DB, cfg) -> str:
              f"{fmt_price(cfg['target']['max_price'])}↓ · 중복등록 제외)",
              f"지난 24시간: 신규 {cnt.get('new', 0)} · 급매 {cnt.get('urgent', 0)} · 가격인하 {cnt.get('price_drop', 0)}"
              f" · 내려감 {cnt.get('gone', 0)} · 실거래 {cnt.get('trade', 0)} · 해제 {cnt.get('cancel', 0)}", ""]
+    polled = db.get_kv("last_poll_ok")
+    if polled and datetime.now() - datetime.fromisoformat(polled) > timedelta(hours=9):
+        lines[-1] = (f"⚠️ <b>네이버 매물 조회가 멈춰 있어요.</b> 아래 매물 숫자는 "
+                     f"{polled[5:16].replace('-', '/').replace('T', ' ')} 이전 기준이에요.")
+        lines.append("")
     t = cfg["target"]
     gus = list(t["gu"]) + [e["gu"] for e in cfg.get("extra_complexes") or [] if e["gu"] not in t["gu"]]
     for gu in dict.fromkeys(gus):
