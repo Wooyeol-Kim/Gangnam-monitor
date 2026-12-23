@@ -117,7 +117,7 @@ def build(db: DB, cfg, path: str | None = None, password: str | None = None) -> 
     since = (date.today() - timedelta(days=7)).isoformat()
     events = []
     for e in db.q("""SELECT e.*, c.name, c.gu, c.dong FROM events e JOIN complexes c USING(complex_no)
-                     WHERE e.ts>=? ORDER BY e.id DESC LIMIT 400""", (since,)):
+                     WHERE e.ts>=? AND e.type<>'gone_false' ORDER BY e.id DESC LIMIT 400""", (since,)):
         p = json.loads(e["payload"])
         body = format_event(db, e).split("\n", 1)[-1]
         events.append({"name": html.escape(e["name"] or ""), "gu": e["gu"], "area": p.get("area") or 0, "label": LABEL.get(e["type"]),

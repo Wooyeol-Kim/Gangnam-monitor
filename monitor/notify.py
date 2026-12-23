@@ -177,9 +177,21 @@ def build_digest(db: DB, events) -> str:
         r = db.one("SELECT name, gu, dong FROM complexes WHERE complex_no=?", (cno,))
         out.append("")
         out.append(f"🏢 <b>{html.escape(r['name'] if r else cno)}</b>  <i>{r['gu'] if r else ''} {r['dong'] if r else ''}</i>")
+        n_gone = sum(i["types"] == {"gone"} for i in its)
         for it in sorted(its, key=lambda i: (i["rank"], (i["p"].get("urgent") or i["p"].get("price_drop") or
                                                         next(iter(i["p"].values()))).get("price") or 0)):
+            if it["types"] == {"gone"} and n_gone > 3:
+                continue
             out.append(_digest_line(db, it, peaks))
+        if n_gone > 3:  # 내려간 매물이 많으면 평형별로 한 줄에
+            by_a = {}
+            for i in its:
+                if i["types"] == {"gone"}:
+                    p = i["p"]["gone"]
+                    by_a.setdefault(area_group(p.get("area")), []).append(p["price"])
+            parts = [f"{a}㎡ {len(v)}건({sp(min(v))}" + (f"~{sp(max(v))}" if max(v) > min(v) else "") + ")"
+                     for a, v in sorted(by_a.items())]
+            out.append(f" ✅ 내려감 {n_gone}건: " + ", ".join(parts))
     return "\n".join(out)
 
 

@@ -111,8 +111,10 @@ class NaverLand:
         return data.get("complexList", [])
 
     # ---- 매물 ----
-    def articles(self, complex_no: str, max_pages=30) -> list[dict]:
-        """단지의 아파트 매매 매물 전체 (같은 집 중복 등록은 묶어서)."""
+    def articles(self, complex_no: str, max_pages=30) -> tuple[list[dict], bool]:
+        """단지의 아파트 매매 매물 (같은 집 중복 등록은 묶어서)과, 끝까지 다 받았는지 여부.
+
+        다 받지 못했으면(빈 응답, 형식 이상, 페이지 한도) 못 본 매물을 '내려감'으로 판단하면 안 된다."""
         out, page = [], 1
         while page <= max_pages:
             data = self.get(
@@ -127,13 +129,16 @@ class NaverLand:
                     "page": page,
                 },
             )
-            if not data:
-                break
-            out.extend(data.get("articleList", []) or [])
-            if not data.get("isMoreData"):
-                break
+            if not isinstance(data, dict) or not isinstance(data.get("articleList"), list) or "isMoreData" not in data:
+                log.warning("단지 %s %d쪽 응답이 비정상", complex_no, page)
+                return out, False
+            out.extend(data["articleList"])
+            if not data["isMoreData"]:
+                return out, True
+            if not data["articleList"]:
+                return out, False
             page += 1
-        return out
+        return out, False
 
 
 def article_url(article_no: str, complex_no: str | None = None) -> str:

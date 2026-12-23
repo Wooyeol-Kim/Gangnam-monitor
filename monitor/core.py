@@ -67,8 +67,54 @@ def _dup_active(db, complex_no, article_no, area, floor, price) -> bool:
     return False
 
 
-def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
-    """한 단지의 이번 조회 결과를 반영. 반드시 '조회 성공'한 경우에만 호출(아니면 전부 내려간 것으로 오인)."""
+def _floor_match(a, b) -> bool:
+    """'3/14' 와 '저/14' 처럼 중개사마다 층을 다르게 적은 경우도 같은 층일 수 있다고 본다"""
+    if a == b:
+        return True
+    (fa, _, ta), (fb, _, tb) = str(a or "").partition("/"), str(b or "").partition("/")
+    return bool(ta) and ta == tb and fa.isdigit() != fb.isdigit()
+
+
+def still_listed(db, r) -> bool:
+    """이 매물번호는 사라졌어도 같은 집이 다른 매물번호로 아직 올라와 있는지"""
+    for o in db.q("SELECT * FROM listings WHERE complex_no=? AND status='active' AND miss_count=0 AND article_no<>?",
+                  (r["complex_no"], r["article_no"])):
+        if area_group(o["area_excl"]) != area_group(r["area_excl"]):
+            continue
+        if o["price"] == r["price"] and _floor_match(o["floor"], r["floor"]):
+            return True
+        if r["building"] and o["building"] == r["building"] and o["floor"] == r["floor"] \
+                and str(r["floor"] or "").partition("/")[0].isdigit() and o["area_excl"] == r["area_excl"]:
+            return True
+    return False
+
+
+def recheck_gone(db: DB, hours=24) -> tuple[int, int]:
+    """최근 '내려감' 중 아직 올라와 있는 것을 정정. (이미 알린 것 중 정정한 수, 이미 알린 수)"""
+    since = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
+    fixed = sent = 0
+    for e in db.q("SELECT * FROM events WHERE type='gone' AND ts>=?", (since,)):
+        sent += e["notified"]
+        r = db.one("SELECT * FROM listings WHERE article_no=?", (e["ref"],))
+        if r and ((r["status"] == "active" and r["miss_count"] == 0) or (r["status"] == "gone" and still_listed(db, r))):
+            db.x("UPDATE events SET type='gone_false' WHERE id=?", (e["id"],))
+            fixed += e["notified"]
+    return fixed, sent
+
+
+def _mass_missing(db, complex_no, missing: int, active: int) -> bool:
+    """한 단지 매물이 한꺼번에 많이 안 보이면 조회 이상을 의심해 판정을 미룬다. 4번 연속이면 실제 변화로 인정."""
+    k = f"mass_miss_{complex_no}"
+    if missing < max(8, active * 0.25):
+        db.x("DELETE FROM kv WHERE k=?", (k,))
+        return False
+    n = int(db.get_kv(k, 0) or 0) + 1
+    db.set_kv(k, n)
+    return n < 4
+
+
+def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg, complete=True) -> dict:
+    """한 단지의 이번 조회 결과를 반영. complete=False(끝까지 못 받음)면 '내려감' 판정은 하지 않는다."""
     ts = now()
     baseline = db.one("SELECT 1 FROM listings WHERE complex_no=? LIMIT 1", (complex_no,)) is None
     seen = set()
@@ -114,15 +160,19 @@ def ingest_listings(db: DB, complex_no: str, articles: list[dict], cfg) -> dict:
         )
     # 이번 조회에 없는 매물: 네이버 목록이 조회 중 순서가 바뀌어 잠깐 빠지는 경우가 있어서
     # 2번 연속 안 보일 때만 '내려감(거래완료 추정 또는 철회)'으로 처리
-    for r in db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,)):
-        if r["article_no"] in seen:
-            continue
+    active = db.q("SELECT * FROM listings WHERE complex_no=? AND status='active'", (complex_no,))
+    missing = [r for r in active if r["article_no"] not in seen]
+    if not complete or _mass_missing(db, complex_no, len(missing), len(active)):
+        if missing:
+            stats["held"] = len(missing)
+        missing = []
+    for r in missing:
         miss = (r["miss_count"] or 0) + 1
         if miss < 2:
             db.x("UPDATE listings SET miss_count=? WHERE article_no=?", (miss, r["article_no"]))
             continue
         db.x("UPDATE listings SET status='gone', gone_at=?, miss_count=? WHERE article_no=?", (ts, miss, r["article_no"]))
-        if r["in_scope"] and not _dup_active(db, complex_no, r["article_no"], r["area_excl"], r["floor"], r["price"]):
+        if r["in_scope"] and not still_listed(db, r):
             stats["gone"] += 1
             db.add_event("gone", complex_no, r["article_no"],
                          {"price": r["price"], "area": r["area_excl"], "floor": r["floor"],

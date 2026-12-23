@@ -132,19 +132,20 @@ def cmd_poll(db, cfg):
     tg = core.target_complexes(db, cfg)
     if not tg:
         sys.exit("단지 목록이 없습니다. 먼저 `python run.py setup` 을 실행하세요.")
-    tot = {"new": 0, "drop": 0, "gone": 0, "fail": 0, "ok": 0}
+    tot = {"new": 0, "drop": 0, "gone": 0, "fail": 0, "ok": 0, "held": 0, "partial": 0}
     nv = naver_client(cfg)
     for c in tg:
         try:
-            arts = nv.articles(c["complex_no"], cfg["naver"]["max_pages_per_complex"])
+            arts, complete = nv.articles(c["complex_no"], cfg["naver"]["max_pages_per_complex"])
         except NaverBlocked as e:
             log.warning("%s 조회 실패: %s", c["name"], e)
             tot["fail"] += 1
             if tot["fail"] >= 5 and tot["ok"] == 0:  # 처음부터 계속 막히면 이번 회차는 포기
                 break
             continue
-        tot["ok"] += 1
-        s = core.ingest_listings(db, c["complex_no"], arts, cfg)
+        tot["ok" if complete or arts else "fail"] += 1
+        tot["partial"] += not complete
+        s = core.ingest_listings(db, c["complex_no"], arts, cfg, complete=complete)
         for k in s:
             tot[k] += s[k]
     if tot["ok"] == 0:
@@ -156,6 +157,10 @@ def cmd_poll(db, cfg):
     else:
         db.set_kv("naver_fail_streak", 0)
         db.set_kv("last_poll_ok", datetime.now().isoformat(timespec="seconds"))
+    fixed, sent = core.recheck_gone(db)
+    if fixed >= 3:
+        notify.send_telegram(f"🔁 <b>정정</b> 최근 24시간 '내려감'으로 알린 {sent}건 중 {fixed}건은 아직 네이버에 올라와 있어요.")
+    db.set_kv("last_poll_stats", f"단지 {tot['ok']}/{len(tg)} · 일부만 받음 {tot['partial']} · 내려감 {tot['gone']} · 판정 보류 {tot['held']}")
     core.take_snapshot(db, cfg)
     n = notify.flush_instant(db, cfg)
     dashboard.build(db, cfg)
@@ -429,6 +434,7 @@ def handle_commands(db, cfg) -> bool:
             notify.send_telegram(
                 f"📡 상태\n대상 단지 {len(tg)}개 · 조건 맞는 매물 {act}건\n"
                 f"마지막 매물 조회 {db.get_kv('last_poll_ok') or '-'}\n"
+                f"  └ {db.get_kv('last_poll_stats') or '-'}\n"
                 f"마지막 실거래 조회 {db.get_kv('last_trades_ok') or '-'}\n"
                 f"국토부 키 {'있음' if (os.environ.get('MOLIT_SERVICE_KEY') or db.get_kv('molit_key')) else '없음 (/key 로 등록)'}\n"
                 f"최고 실거래가 준비 {sum(1 for g in all_gus(cfg) if db.get_kv(f'peak_ready_{g}'))}/{len(all_gus(cfg))}개 구\n"
