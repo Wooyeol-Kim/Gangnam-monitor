@@ -512,6 +512,9 @@ def main():
         return run_demo(cfg)
     if a.cmd == "serve":
         return cmd_serve(cfg)
+    if cfg.get("paused") and a.cmd in ("cycle", "watch"):
+        log.info("일시정지 상태(config.yaml paused: true): 조회·알림·웹 업로드를 하지 않음")
+        return
     db = DB(cfg["db_path"])
     ensure_chat_id(db)
     {"setup": cmd_setup, "poll": cmd_poll, "trades": cmd_trades,
